@@ -1,0 +1,116 @@
+@startuml datamodel
+!include style.iuml
+title Data Model — DynamoDB tables and S3 datasets
+hide circle
+skinparam classBackgroundColor #FFFFFF
+skinparam classBorderColor #374151
+skinparam classHeaderBackgroundColor #EEF2FF
+
+package "DynamoDB (operational store)" #F8FAFC {
+  class LiveState <<table>> {
+    PK route_id : S
+    SK vehicle_id : S
+    --
+    trip_id : S
+    last_stop_id : S
+    delay_s : N
+    status : S  // IN_TRANSIT, STOPPED
+    updated_at : S (ISO 8601)
+    ttl : N
+  }
+  class Baselines <<table>> {
+    PK route_id : S
+    SK stop_id#weekday#hour : S
+    --
+    on_time_pct : N
+    mean_delay_s : N
+    p50_delay_s : N
+    p90_delay_s : N
+    cancel_rate : N
+    sample_count : N
+    window : S  // e.g. last 28 days
+    computed_at : S
+  }
+  class Anomalies <<table>> {
+    PK route_id : S
+    SK detected_at : S
+    --
+    stop_id : S
+    observed_delay_s : N
+    baseline_delay_s : N
+    z_score : N
+    ttl : N
+  }
+  class RouteSummary <<table>> {
+    PK route_id : S
+    --
+    reliability_score : N
+    on_time_pct_7d : N
+    cancel_rate_7d : N
+    trend : S  // improving, stable, worsening
+    computed_at : S
+  }
+  class Alerts <<table>> {
+    PK route_short_name : S
+    SK alert_key : S  // hash(route, dir, stops, start, fr text)
+    --
+    direction : S  // normalized from E/W/N/S
+    stop_ids : SS  // mapped from stop_code
+    cause : S  // parsed from French text
+    header_fr : S
+    description_fr : S
+    description_en : S
+    start : N
+    end : N
+    status : S  // active, resolved
+    ttl : N
+  }
+  class RequestLog <<table>> {
+    PK request_id : S
+    --
+    version : S  // v1, v2
+    endpoint : S
+    latency_ms : N
+    status_code : N
+    llm_calls : N
+    tokens_in : N
+    tokens_out : N
+    cost_usd : N
+    created_at : S
+    ttl : N
+  }
+}
+
+package "S3 data lake (history)" #F8FAFC {
+  class RawSnapshot <<raw/feed=…/date=…/hour=… (3 days)>> {
+    snapshot_ts
+    feed : trip_updates | vehicle_positions | i3
+    payload : gzip bytes (unchanged)
+  }
+  class StopObservation <<curated/stop_observations (Parquet, 35 days)>> {
+    start_date  // service day from GTFS-RT
+    trip_id
+    route_id
+    stop_id
+    stop_sequence
+    scheduled_arrival  // start_date midnight + stop_times
+    final_predicted_arrival  // last prediction before stop drops out
+    delay_s  // predicted - scheduled
+    schedule_relationship
+    weekday
+    hour
+  }
+  class StaticSchedule <<static/gtfs_version=…>> {
+    routes, trips, stops,
+    stop_times, calendar
+  }
+}
+
+RawSnapshot --> StopObservation : streaming / batch:\nparse + keep last prediction\nper (trip, stop)
+StaticSchedule --> StopObservation : join on trip_id,\nstop_sequence (version by date)
+StopObservation --> Baselines : hourly aggregation
+StopObservation --> RouteSummary : hourly aggregation
+StopObservation --> Anomalies : live delay vs baseline
+RawSnapshot --> Alerts : i3, normalized
+RawSnapshot --> LiveState : latest per vehicle
+@enduml

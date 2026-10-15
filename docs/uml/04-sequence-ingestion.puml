@@ -1,0 +1,44 @@
+@startuml seqingestion
+!include style.iuml
+title Sequence — Ingestion and processing
+autonumber
+participant "Poller" as P
+participant "STM API" as STM
+database "S3" as S3
+participant "Spark Streaming\n(1-min trigger)" as SS
+participant "PySpark Batch\n(hourly)" as SB
+database "DynamoDB" as DDB
+
+loop trip updates + vehicle positions every 30 s, i3 every 15 min
+  P -> STM : GET feed (header apikey)
+  alt 200 OK
+    STM --> P : snapshot (protobuf / JSON)
+    P -> P : skip if unchanged\n(header.timestamp or content hash)
+    P -> P : gzip, buffer locally
+  else 429 API global limit
+    P -> P : exponential backoff, retry
+  else 400 daily quota reached
+    P -> P : pause all feeds until next day
+  end
+end
+loop every ~10 min
+  P -> S3 : put batch raw/feed=…/date=…/hour=…/ (retention 3 days)
+end
+
+loop every 1 min
+  SS -> S3 : read new snapshots (checkpointed)
+  SS -> SS : parse, join schedule, compute delay
+  SS -> DDB : get Baselines for affected routes
+  SS -> SS : flag delays far from baseline
+  SS -> DDB : upsert LiveState (positions < 2 min old),\nput Anomalies, upsert Alerts (i3)
+end
+
+loop every hour
+  SB -> S3 : read last hour of raw snapshots
+  SB -> SB : dedupe to final prediction per (trip, stop)
+  SB -> S3 : write curated StopObservation (Parquet, retention 35 days)
+  SB -> S3 : read curated history (window)
+  SB -> SB : aggregate on-time %, delay percentiles,\ncancellation rate, reliability score
+  SB -> DDB : batch write Baselines, RouteSummary
+end
+@enduml

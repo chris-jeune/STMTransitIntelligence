@@ -1,0 +1,8 @@
+# Placeholder. The API contract is designed on SwaggerHub and exported here.
+# Rule: every response field must exist in BOTH v1 and v2 (a client must not be able to tell them apart).
+openapi: 3.0.3
+info:
+  title: Transit Reliability Intelligence API
+  version: 0.1.0
+  description: Reliability intelligence for STM bus routes. Served by v1 (microservice) and v2 (AI agent).
+paths: {}

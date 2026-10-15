@@ -1,0 +1,23 @@
+# Secrets (never commit API keys)
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Generated
+*.pb.txt
+spark-warehouse/
+checkpoints/
+*.log
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

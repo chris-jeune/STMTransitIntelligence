@@ -1,0 +1,49 @@
+@startuml deployment
+!include style.iuml
+title Deployment Diagram — AWS (region TBD, e.g. ca-central-1)
+
+actor Client
+node "STM servers" as STM
+
+cloud "AWS account (budget + alerts, cost allocation tags)" {
+  node "Amazon API Gateway\nREST API, stage 'prod'\ncanary setting: x% → v2" as GW <<tag: component=gateway>>
+
+  node "AWS Lambda" {
+    artifact "api-v1\n(FastAPI + Mangum)" as V1 <<tag: version=v1>>
+    artifact "api-v2-agent\n(FastAPI + Mangum)" as V2 <<tag: version=v2>>
+  }
+
+  node "EC2 instance (8 GB RAM)\nDocker Engine" as EC2 <<tag: component=pipeline>> {
+    artifact "poller container" as P
+    artifact "spark-streaming container" as SS
+    artifact "spark-batch container\n(cron, hourly)" as SB
+    artifact "CloudWatch agent" as CWA
+  }
+
+  database "Amazon S3\nlifecycle: raw 3 d, curated 35 d" as S3
+  database "Amazon DynamoDB\n(on-demand)" as DDB
+  node "Amazon CloudWatch\ndashboard + alarms" as CW
+  node "SSM Parameter Store\nSTM key, LLM key" as SSM
+}
+
+node "LLM provider" as LLM
+
+Client --> GW : HTTPS
+GW --> V1 : Lambda proxy
+GW --> V2 : Lambda proxy (canary)
+V1 --> DDB
+V2 --> DDB
+V2 --> LLM : HTTPS
+V2 --> SSM
+P --> STM : HTTPS ~5,900 req/day\n(TU+VP 30 s, i3 15 min)
+P --> S3
+P --> SSM
+SS --> S3
+SS --> DDB
+SB --> S3
+SB --> DDB
+CWA --> CW
+V1 --> CW
+V2 --> CW
+GW --> CW
+@enduml

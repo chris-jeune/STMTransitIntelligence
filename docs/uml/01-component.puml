@@ -1,0 +1,56 @@
+@startuml component
+!include style.iuml
+title Transit Reliability Intelligence API — Component Diagram
+left to right direction
+
+actor Client
+cloud "STM Developer Portal" as STM {
+  [GTFS-Realtime\n(trip updates,\nvehicle positions)] as RT
+  [i3 API\n(service status)] as I3
+  [Static GTFS\n(schedule)] as GTFS
+}
+
+package "Data pipeline" #F8FAFC {
+  [Poller] as Poller
+  [Static GTFS Loader] as Loader
+  [Spark Structured Streaming\n<<speed layer>>] as Stream
+  [PySpark Batch Job\n<<batch layer>>] as Batch
+}
+
+package "Serving" #FDECEE {
+  [API Gateway\n<<strangler facade / canary>>] as GW
+  [API v1\n<<microservice>>] as V1
+  [API v2\n<<AI agent>>] as V2
+  [transit_core\n<<shared library>>] as Core
+}
+
+database "S3 Data Lake\nraw/ curated/ static/" as S3
+database "DynamoDB\nLiveState, Baselines, RouteSummary,\nAnomalies, Alerts, RequestLog" as DDB
+[LLM provider\n(Bedrock or OpenRouter)] as LLM
+[CloudWatch\nmetrics, logs, dashboard] as CW
+
+interface "OpenAPI\n(SwaggerHub)" as API
+
+RT --> Poller : protobuf
+I3 --> Poller : JSON
+GTFS --> Loader : zip
+Poller --> S3 : raw snapshots (gzip batches)
+Loader --> S3 : static Parquet
+S3 --> Stream : new snapshots
+S3 --> Batch : history
+Stream --> DDB : live state, anomalies, alerts
+Batch --> DDB : baselines
+Batch --> S3 : compacted Parquet
+
+Client --> API
+API - GW
+GW --> V1 : (100 - x)%
+GW --> V2 : x%
+V1 ..> Core : uses
+V2 ..> Core : tools wrap
+Core --> DDB : reads
+V2 --> LLM : tool selection
+V1 --> CW
+V2 --> CW : + tokens/request
+GW --> CW
+@enduml

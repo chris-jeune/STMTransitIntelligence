@@ -1,0 +1,178 @@
+# STM Data Analysis: Technical Summary and Design Decisions
+
+*Team AJC, COEN 6313, Transit Reliability Intelligence API. Analysis performed October 14, 2026.*
+
+## 1. Data sources
+
+| Source | Endpoint | Format | Access |
+|---|---|---|---|
+| **Static GTFS** (schedules) | `https://www.stm.info/sites/default/files/gtfs/gtfs_stm.zip` | ZIP of CSV (.txt) files | Public download |
+| **GTFS-RT Trip Updates** | `https://api.stm.info/pub/od/gtfs-rt/ic/v2/tripUpdates` | Protobuf (`application/x-protobuf`) | API key |
+| **GTFS-RT Vehicle Positions** | `https://api.stm.info/pub/od/gtfs-rt/ic/v2/vehiclePositions` | Protobuf (`application/x-protobuf`) | API key |
+| **i3 Service Status** (alerts) | `https://api.stm.info/pub/od/i3/v2/messages/etatservice` | JSON (`application/json;charset=utf-8`) | API key |
+
+**Authentication:** an `apikey` HTTP header, confirmed working on both GTFS-RT feeds. All three APIs are served by the same gateway (`api.stm.info`). The portal also issues a shared client secret, but STM states it is unused by all current APIs, so it is not stored anywhere in the project.
+
+## 2. Access constraints
+
+**Quotas (per developer account, shared by all of its applications):**
+- **10 requests/second**
+- **10,000 requests/day**, counted **across all three APIs combined**
+- Additional per-API global limits that STM keeps confidential.
+
+**Error semantics:**
+- **HTTP 400** "Rate limit and/or quota exceeded": the **account's own** limit is exhausted. Retrying is useless until the next day.
+- **HTTP 429** "API level rate limit exceeded": the **API's global** limit, shared by all STM developers. Transient; back off and retry.
+
+**Caching:** i3 returns `cache-control: max-age=15`, so polling faster than every 15 s returns the same response. The GTFS-RT feeds return no `cache-control`. None of the three return `ETag` or `Last-Modified`, so every poll downloads the full body.
+
+## 3. Findings per source
+
+### 3.1 Static GTFS
+
+- **Files:** agency, calendar, calendar_dates, fare_attributes, fare_rules, feed, frequencies, routes, shapes, stop_times, stops, trips.
+- **Versioned by schedule period.** The 2026 change dates are Jan 5, Mar 23, Jun 15, Aug 24 and **Oct 26**. The current file is valid until **Oct 25, 2026**; new versions are published about 10 days ahead. Only **one previous period** stays online.
+- **Metro has no timetable.** It is defined by headways in `frequencies.txt`, so "predicted − scheduled" delay does not exist for the metro.
+- **Times can exceed 24:00:00.** They are measured from the start of the service day, not the calendar day.
+- **Joins:** realtime data links to static data by `trip_id` and `stop_sequence`. i3 refers to stops by `stop_code`, which maps to `stop_id` through `stops.txt`.
+- **Not needed:** `shapes.txt`, the fare files, and the GIS shapefile package (MTM NAD83 Zone 8, a projected system; `stops.txt` already has latitude/longitude).
+
+### 3.2 GTFS-RT Trip Updates (sampled 21:09 on a weekday)
+
+- **Size:** ~1 MB per snapshot, with 1,178 trips and 34,165 stop-time updates.
+- **Refresh:** the feed timestamp changed between every poll; roughly every 10–20 s.
+- **Field coverage:**
+
+| Field | Present |
+|---|---|
+| `trip_id`, `route_id`, `direction_id` (0/1), `start_date` | 100% of trips |
+| `stop_sequence`, `stop_id` | 100% of stop updates |
+| `arrival.time` (absolute POSIX) | 95% |
+| `departure.time` | 94% |
+| **`arrival.delay`** | **0%** |
+
+- **Explicit disruptions:** 77 of 1,178 trips `CANCELED` (6.5%), 974 stop updates `SKIPPED`, 21 `NO_DATA`.
+- **Passed stops are removed from the feed.** A trip's updates start at its next stop, not stop 1.
+
+### 3.3 GTFS-RT Vehicle Positions
+
+- **Size:** ~43 KB per snapshot, with 463 vehicles in the evening sample.
+- **Refresh:** exactly 20 s.
+- **Fields present on 100% of vehicles:** `trip_id`, `route_id`, `direction_id`, `start_date`, position (latitude, longitude, bearing, speed), `current_stop_sequence`, `stop_id`, `current_status` (e.g. `IN_TRANSIT_TO`), and **`occupancy_status`** (e.g. `STANDING_ROOM_ONLY`).
+- **Staleness:** median position age 27 s, maximum **534 s**.
+
+### 3.4 i3 Service Status (`/i3/v2/messages/etatservice`)
+
+- **Format:** JSON shaped like GTFS-RT alerts (`header.timestamp` plus an `alerts` array), with the deviations below.
+- **Size:** ~738 KB per snapshot, with **790 active alerts**.
+- **Content:** mostly long-lived stop changes (cancelled, moved or relocated stops), plus line-level metro status for routes 1, 2, 4 and 5 ("Service normal du métro") and metro station-access closures.
+- **Causes:** only in the French free text. 400 construction ("travaux"), 108 unplanned ("situation indépendante de notre volonté"), 3 road conditions, 2 special events, 275 no stated cause.
+- **Deviations from the GTFS-RT standard:**
+  - `cause` and `effect` are always null.
+  - English text is missing in 70 alerts.
+  - There is no alert ID.
+  - `active_periods` is a single object rather than a list; 701 alerts have no end date; some start dates go back to 2010.
+  - Direction is a compass letter (E/W/N/S, rarely "North"/"South"), not 0/1.
+  - Stops are given as `stop_code`.
+  - Entities are a flat list (route, direction and stops mixed), not one object per affected combination.
+  - Descriptions can contain HTML.
+- **Change rate:** unknown. `header.timestamp` changes on every call, so content changes must be detected by hashing everything except the header.
+
+## 4. Design decisions
+
+### D1. Delay is computed by us, not read from STM
+Since `arrival.delay` is never provided:
+
+**delay = predicted arrival − scheduled arrival**
+
+- `predicted arrival` = GTFS-RT `arrival.time` (fallback: `departure.time`).
+- `scheduled arrival` = local midnight of `start_date` (America/Montreal) + the `stop_times.txt` time in seconds.
+
+Using `start_date` as the service day handles times past 24:00. **The static GTFS join is a core part of the pipeline.**
+
+### D2. One observation per stop: the last prediction before the bus passes
+Each poll re-predicts upcoming stops and passed stops disappear. For each (`trip_id`, `start_date`, `stop_sequence`), the **last prediction seen before the stop disappears** is the best estimate of the actual arrival. Spark deduplicates to that row. Averaging all predictions would be wrong: early predictions are less accurate.
+
+### D3. Join keys
+- Realtime ↔ static: **(`trip_id`, `stop_sequence`)**, not `stop_id` alone (a route can visit a stop twice).
+- i3 stops: **`stop_code` → `stops.txt` → `stop_id`**.
+- i3 routes: **`route_short_name`**. GTFS-RT `route_id` values ("90", "192") appear identical to short names; to confirm in `routes.txt`.
+
+### D4. Static GTFS is versioned, never overwritten
+- **Daily** check of the zip URL (HEAD or hash); download only on change.
+- Each version under `static/gtfs_version=<feed version>/` (original zip + Parquet).
+- Spark uses the version whose validity dates contain the service date.
+- **Immediate action:** archive the current zip; it is needed for data collected through Oct 25.
+
+### D5. Scope: reliability metrics for buses only
+No metro timetable → delay, on-time % and baselines cover **buses only**. The metro is covered through i3 line status and station-access alerts.
+
+### D6. Cancellations come only from explicit flags
+Cancellation rate uses `CANCELED` trips and `SKIPPED` stops. A scheduled trip absent from the feed is **not** counted as cancelled; it could be a gap in our own collection. Documented assumption.
+
+### D7. Polling intervals and quota budget
+
+| Feed | Endpoint | Interval | Requests/day | Reason |
+|---|---|---|---|---|
+| Trip updates | `/gtfs-rt/ic/v2/tripUpdates` | 30 s | 2,880 | Stops are 17–50 s apart; the last prediction is at most ~30 s before arrival |
+| Vehicle positions | `/gtfs-rt/ic/v2/vehiclePositions` | 30 s | 2,880 | Live state; refresh is 20 s |
+| Service status | `/i3/v2/messages/etatservice` | 15 min | 96 | Slow-changing content; never below 15 s (`max-age`) |
+| **Total** | | | **~5,860 / 10,000** | ~40% headroom |
+
+**i3 interval to confirm:** poll every minute for one hour (60 requests), hash each response without its header, count distinct versions. If unplanned alerts appear and resolve within minutes, use 5 minutes (288 requests/day).
+
+### D8. Poller safeguards
+- **Daily request counter across all three feeds** with a safety cap (e.g. 9,500).
+- **HTTP 429:** exponential backoff (30 s → 60 s → 120 s), then retry.
+- **HTTP 400 (quota):** stop all feeds until the next day and alert. Detect the reset with one retry after midnight.
+- **Skip unchanged snapshots:** protobuf `header.timestamp`; i3 content hash **excluding `header`**.
+- **API key:** SSM Parameter Store on EC2; git-ignored `.env` locally.
+- **Development uses saved snapshots** in `tests/fixtures/`, not live calls (the quota is shared by every application on the account).
+
+### D9. Tiered retention (bronze / silver / gold)
+The data exists only to compute the service's metrics, so each level is kept only as long as needed (industry pattern: tiered retention with rollups / medallion architecture).
+
+| Layer | Content | Volume | Retention | Mechanism |
+|---|---|---|---|---|
+| **Bronze** `raw/` | Gzipped snapshots, ~10-min batches; i3 only on change | ~2.9 GB/day before compression | **3 days** | S3 Lifecycle |
+| **Silver** `curated/stop_observations/` | One row per trip × stop (Parquet) | Tens of MB/day (estimate) | **35 days** | S3 Lifecycle |
+| **Gold** DynamoDB `Baselines`, `RouteSummary` (+ optional daily partial aggregates) | Metrics served by the API | Small | Permanent | — |
+| Live DynamoDB `LiveState`, `Anomalies`, `Alerts`, `RequestLog` | Current state | Small | Short / until resolved | DynamoDB TTL |
+
+**Optional extension:** daily partial aggregates per (route, stop, weekday, hour): count, delay sum, on-time count, cancelled count, and a **delay histogram in 1-minute bins**. A 28-day baseline is the sum of 28 daily rows; percentiles come from the combined histogram.
+
+**Accepted trade-off:** after the bronze period, old history can't be reprocessed from scratch if a parser bug is found.
+
+**Result:** ~2–3 GB stored, within S3's 5 GB free tier; batched uploads cost about 5 cents/month.
+
+### D10. Live state uses vehicle positions, with a freshness filter
+`LiveState` ignores positions **older than 2 minutes** (maximum observed age 534 s).
+
+### D11. i3 is normalized into an `Alerts` table
+- **Synthetic key:** hash of route + direction + stops + start time + French description; an alert missing from the next snapshot is marked resolved.
+- **Cause:** keyword rules on the French text in v1 ("travaux" → construction, "indépendante de notre volonté" → unplanned, ...).
+- **Normalization:** French primary, direction normalized, HTML stripped, `stop_code` → `stop_id`.
+- **DynamoDB `Alerts`:** PK `route_short_name`, SK alert key.
+- **Uses:** v2 agent tool, explaining missing arrivals, metro status.
+
+### D12. Free-text causes justify the v2 agent
+Alert causes exist only as unstructured French text. v1 can only apply fixed keyword rules (275 alerts state no cause). v2 can read the text and connect an alert to delays on the same route ("route 55 is late at these stops because of construction-related stop relocations"). A concrete case of what the agent does that the microservice does not.
+
+### D13. Additional opportunities
+- **Crowding metric:** `occupancy_status` on every vehicle → per-route, per-hour crowding endpoint.
+- **Delay validation:** the moment `current_stop_sequence` advances is an *observed* departure; comparing it with prediction-based delay supports the correctness argument.
+- **Skipped stops ↔ alerts:** the 974 `SKIPPED` stops likely match i3 cancelled/relocated stops; matching them checks source consistency.
+
+## 5. Assumptions and open items
+
+1. Snapshot sizes come from one evening sample; rush hour is likely larger. Measure a full day.
+2. gzip ratio and silver size not yet measured (test on `tests/fixtures/sample_trip_updates.pb`).
+3. i3 change rate to be measured (D7).
+4. i3 authentication assumed identical to GTFS-RT (`apikey`).
+5. Quota reset time unknown; detected rather than assumed.
+6. The GTFS zip download likely doesn't count against the API quota (not served by `api.stm.info`); unconfirmed.
+7. i3 entities assumed to apply together (STM's flat format doesn't specify).
+8. GTFS-RT `route_id` and i3 `route_short_name` assumed to match; check `routes.txt`.
+9. i3 compass direction ↔ GTFS 0/1 mapping to be determined (likely via `trips.txt` headsigns).
+10. Team decisions open: on-time definition (proposal: 1 min early to 5 min late), baseline window (28 days), retention (3 / 35 days).
+11. Legal: STM logo forbidden without permission; check the legal notes for attribution requirements.

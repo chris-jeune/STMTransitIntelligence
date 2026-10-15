@@ -1,0 +1,244 @@
+# Transit Reliability Intelligence API — Project Context
+
+COEN 6313 (Programming on Cloud), Concordia, Fall 2026. Team AJC, group project.
+Option A (own service), Theme 2 (Big Data Analysis). Current milestone: **D3 progress report (Week 6)**.
+
+## What the service does
+
+Turns Montréal STM transit data (static GTFS, GTFS-Realtime, i3 service-status API) into reliability
+intelligence served through one REST API: route reliability score, stop-level reliability, cancellation
+rates, historical trends, anomaly detection, disruption propagation.
+Problem: STM publishes raw operational data with no reliability/delay intelligence and no history; every
+developer would have to rebuild ingestion, storage and metrics. Source: https://www.stm.info/en/about/developers
+
+## Course requirements that constrain the design (from the project description)
+
+1. Cloud platform + a platform-specific feature (we use AWS: S3, DynamoDB).
+2. Design and document the data model.
+3. NoSQL data store (DynamoDB).
+4. One component built twice: **v1 microservice** and **v2 AI agent**, behind a strangler-pattern facade
+   that canaries traffic. **Both must expose the same API so a client cannot tell which served a request.**
+   v2 must use a model to *decide how to handle the request* (select/call tools). A v2 that only rephrases
+   v1 output does not count.
+5. Cost monitoring: **set a budget with alert thresholds before the first deployment**; **tag resources so
+   v1 and v2 costs are separable**; record model usage (tokens / calls) per v2 request; report cost per
+   request and total cost of v1 and v2.
+6. Source on GitHub. **Never commit keys.** Store model/API keys in a secret manager.
+- Option A interface must be defined on **SwaggerHub** (OpenAPI), service reachable on the Internet, RESTful.
+- Extra feature (pick one): we pick **Docker + CI/CD (GitHub Actions)**.
+- "Vibe coding": AI-assisted development must be documented with reproducible artifacts (prompts, skills,
+  model/vendor config) in GitHub → keep an `ai-docs/` folder.
+
+### Canary rules
+- Define a criteria table **before** starting: metric | how measured | threshold | action.
+- Required metrics (v2 vs v1, same load): availability (5xx + timeouts), p95 latency, correctness/data
+  consistency (checked against v1 response or schema/data rules — error rate alone is insufficient), cost
+  per request incl. model usage.
+- At least 3 steps before full promotion (we use 10% → 25% → 50% → 100%), same load for a fixed duration
+  per step. Any violation → route all traffic back to v1.
+- Final demo must show **one promotion step and one rollback** (e.g., fault injection in v2).
+- Metrics on a dashboard (CloudWatch).
+
+### Deliverables
+- D3 (Week 6, 3-min talk + slides `D3-[GroupID].pdf`): title/theme, main function, architecture (UML:
+  structure, interaction, deployment), technologies + progress, cost monitoring (budget, thresholds,
+  breakdown so far), status of v1/v2 + canary criteria table, issues and how overcome, what's left,
+  are goals the same.
+- D4 (Week 12): 15-min presentation + live demo (canary step + rollback), IEEE report 5–8 pages, source zip.
+
+## Architecture decisions (current)
+
+| Concern | Decision | Why |
+|---|---|---|
+| Cloud | AWS (region TBD; ca-central-1 Montréal is attractive — verify service availability) | |
+| Pipeline compute | **One EC2 instance (~8 GB RAM), Docker** running poller, Spark streaming, Spark batch, CloudWatch agent | Spark Structured Streaming is a long-running JVM process; doesn't fit Lambda |
+| v1 / v2 compute | **Two separate AWS Lambda functions** (FastAPI + Mangum), tagged `version=v1` / `version=v2` | Cost separation by tag is required; can't split one shared EC2 by tag. Lambda free tier covers traffic; per-function CloudWatch metrics |
+| Facade / canary | **Amazon API Gateway REST API** stage canary settings | Weighted routing in an API gateway is explicitly allowed; canary is a REST API (not HTTP API) feature |
+| Big Data | **PySpark**, local mode on EC2 (no EMR/Glue) | Same code would run on EMR later |
+| Processing pattern | **Lambda architecture** (the pattern, not AWS Lambda): speed layer = Spark Structured Streaming, 1-min micro-batches; batch layer = hourly PySpark job | Live metrics stale within a minute; baselines barely change per poll and anomaly detection needs a stable baseline |
+| Operational store | **DynamoDB** (on-demand) | Key lookups for the API |
+| History | **S3 data lake** (raw/curated/static) with tiered retention (raw 3 d, curated 35 d) | Bulk scans by Spark; DynamoDB scans are slow and charged per item; millions of writes/day otherwise. (Alternative: EC2 EBS disk — fewer services but history tied to one instance) |
+| LLM for v2 | **Undecided: Amazon Bedrock or OpenRouter** | See notes below |
+| Secrets | SSM Parameter Store (STM key, LLM key) | |
+| Monitoring | CloudWatch (dashboard + alarms) | |
+| CI/CD | GitHub Actions; Docker | Extra feature |
+| PM | GitHub Issues / Projects / milestones / PR reviews; Discord | |
+
+Rejected / changed:
+- **AWS App Runner**: stopped accepting new customers April 30, 2026 — not usable.
+- **v1/v2 on the shared EC2**: replaced by Lambda because of the cost-tagging requirement.
+- Pure hourly batch: replaced by streaming + batch.
+
+### LLM options for v2
+- **Bedrock**: AWS-managed model access with tool calling, pay per token; no always-free tier; AWS credits
+  can pay for it. Keeps everything in one cloud.
+- **OpenRouter** free models (`:free`): $0/token, limits 20 req/min; 50 req/day if never bought credits,
+  **1,000/day after a one-time $10 purchase**. An agent uses ~2–4 LLM calls per user request, so the $10 is
+  effectively required for a meaningful canary. Free model list rotates; use fallback model list; verify
+  tool-calling support before choosing. Prompts go to a third party (fine for public STM data).
+- Lambda is NOT a replacement for an LLM (it's compute). Self-hosting a model on the EC2 box would compete
+  with Spark for RAM — avoid.
+
+### AWS cost notes (verify on aws.amazon.com/free)
+- Accounts created after July 15, 2025: Free plan, $100 credits (up to $200 via onboarding tasks), up to
+  6 months; always-free monthly limits don't consume credits.
+- Lambda, DynamoDB (25 GB), CloudWatch basic limits, S3 small usage: free. API Gateway: 1M REST calls/month
+  for 12 months. EC2 and Bedrock: paid from credits. Public IPv4: ~$0.005/h. **Stop the EC2 instance when idle.**
+- Day one: AWS Budget with alerts (e.g., 50/80/100%), activate cost allocation tags (`component`, `version`)
+  in Billing (they only appear in Cost Explorer after activation), IAM user with MFA (don't use root).
+
+## Components
+
+1. **Poller** (Python container, EC2): polls trip updates + vehicle positions every 30 s and i3 every
+   15 min (~5,860 req/day of the 10,000 quota), skips unchanged snapshots, gzips and uploads raw snapshots
+   to S3 in ~10-min batches. Does nothing else. Spark has no HTTP source, so the poller lands files that
+   Spark reads. See "STM data facts" below for endpoints, quota and error handling.
+2. **Static GTFS loader**: checks the STM GTFS zip **daily** (HEAD / hash), stores every version
+   separately under `static/gtfs_version=<v>/` (zip + Parquet), never overwrites. Needed because
+   delay = predicted − scheduled.
+3. **Spark Structured Streaming** (speed layer): watches new snapshots, 1-min trigger, checkpointed
+   (exactly-once). Parses, joins schedule, computes live delay, compares to Baselines → writes LiveState,
+   Anomalies and Alerts (normalized i3) to DynamoDB.
+4. **PySpark batch** (hourly, cron): compacts raw snapshots to curated Parquet (small-files problem), dedupes to one
+   StopObservation per (trip_id, start_date, stop_sequence), recomputes baselines and route summaries → DynamoDB.
+5. **`transit_core`** shared library: GTFS parsing, schemas, S3/DynamoDB access, **metric formulas**.
+   v1 calls these directly; v2's agent tools wrap the same functions → identical numbers → canary
+   correctness check is meaningful.
+6. **API v1** (FastAPI on Lambda): deterministic; reads DynamoDB only; fills `explanation` from a template.
+7. **API v2 agent** (FastAPI on Lambda): same OpenAPI contract; LLM selects tools (route_reliability,
+   anomalies, live_status, weather?, i3 alerts), loops until final answer (max N steps), numeric fields
+   copied from tool results (not LLM text), response validated against schema; logs llm_calls, tokens, cost.
+   Needs a **fault-injection switch** (env var: added delay / forced errors) for the rollback demo.
+8. **Infra**: docker-compose (EC2 + local dev with DynamoDB Local + MinIO), API Gateway canary config,
+   CloudWatch agent/dashboard/alarms, GitHub Actions, load generator (Locust or k6).
+
+## Data contracts
+
+### S3 layout
+- `raw/feed={trip_updates|vehicle_positions|i3}/date=YYYY-MM-DD/hour=HH/<batch>.gz` — immutable, gzipped
+  batches; **S3 lifecycle: delete after 3 days** (bronze).
+- `curated/stop_observations/` — Parquet, partitioned by date; **delete after 35 days** (silver).
+- Gold = DynamoDB aggregates, kept permanently. Pattern: tiered retention with rollups (medallion).
+- `static/gtfs_version=<v>/` — routes, trips, stops, stop_times, calendar.
+
+### Curated `StopObservation` (one row per trip × stop, after dedup)
+start_date (service day from GTFS-RT), trip_id, route_id, stop_id, stop_sequence, scheduled_arrival,
+final_predicted_arrival, delay_s, schedule_relationship (cancelled/skipped → cancellation rate), weekday, hour.
+
+**Key subtlety:** each poll gives a new *prediction* for upcoming stops. The meaningful delay is the
+**last prediction before the vehicle passed the stop**. Do not average all predictions.
+
+### DynamoDB tables (keys designed from API queries)
+- **LiveState** — PK `route_id`, SK `vehicle_id`; trip_id, last_stop_id, delay_s, status, updated_at, ttl.
+- **Baselines** — PK `route_id`, SK `stop_id#weekday#hour`; on_time_pct, mean_delay_s, p50_delay_s,
+  p90_delay_s, cancel_rate, sample_count, window (e.g. last 28 days), computed_at.
+- **Anomalies** — PK `route_id`, SK `detected_at`; stop_id, observed_delay_s, baseline_delay_s, z_score, ttl.
+- **RouteSummary** — PK `route_id`; reliability_score, on_time_pct_7d, cancel_rate_7d, trend, computed_at.
+  (So `GET /routes/{id}/reliability` is one key lookup.)
+- **Alerts** — PK `route_short_name`, SK `alert_key` (hash of route+direction+stops+start+French text);
+  direction (normalized), stop_ids (from stop_code), cause (parsed from French), texts, start, end, status, ttl.
+- **RequestLog** — PK `request_id`; version, endpoint, latency_ms, status_code, llm_calls, tokens_in,
+  tokens_out, cost_usd, created_at, ttl. (Cost per request + correctness evidence.)
+
+### API contract
+`contracts/openapi.yaml`, designed on SwaggerHub. **Every response field exists in both v1 and v2**
+(e.g., v1 must also return `explanation`). Example endpoint: `GET /routes/{id}/reliability` →
+`ReliabilityResponse`.
+
+### On-time definition (team decision, document it)
+Proposal: between 1 min early and 5 min late. Agencies differ — flag explicitly in report.
+
+## STM data facts (verified Oct 14, 2026 — details in docs/stm-data-analysis.md)
+- Endpoints (header `apikey`; shared client secret is unused):
+  - `https://api.stm.info/pub/od/gtfs-rt/ic/v2/tripUpdates` (protobuf, ~1 MB, refresh ~10–20 s)
+  - `https://api.stm.info/pub/od/gtfs-rt/ic/v2/vehiclePositions` (protobuf, ~43 KB, refresh 20 s)
+  - `https://api.stm.info/pub/od/i3/v2/messages/etatservice` (JSON, ~738 KB, cache max-age 15 s)
+  - Static: `https://www.stm.info/sites/default/files/gtfs/gtfs_stm.zip` (public)
+- Quota: 10 req/s and **10,000 req/day per account across all APIs**. HTTP 400 = own quota exhausted
+  (stop until next day); HTTP 429 = API global limit (back off, retry).
+- Trip updates give absolute `arrival.time` only (**`arrival.delay` never present**), plus `start_date`,
+  `stop_sequence`, `stop_id`, explicit `CANCELED` trips / `SKIPPED` stops. Passed stops drop out of the feed.
+- Delay = predicted − (local midnight of `start_date` + stop_times seconds). Keep the last prediction per
+  (trip_id, start_date, stop_sequence). Join static on (trip_id, stop_sequence).
+- Metro has no timetable (frequencies.txt) → reliability metrics are **buses only**; metro via i3.
+- Cancellations counted only from explicit flags, never from trips missing in the feed.
+- Vehicle positions: occupancy_status on all vehicles; drop positions older than 2 min.
+- i3: cause/effect always null (cause only in French text), no alert ID, direction E/W/N/S,
+  stops as stop_code, flat entity list, some English text null.
+- GTFS versions: schedule changes Jan 5, Mar 23, Jun 15, Aug 24, Oct 26 (2026); only one previous
+  version stays online → archive every version.
+
+## Draft canary criteria table (thresholds are proposals — agree as a team)
+
+| Metric | How measured | Threshold | Action |
+|---|---|---|---|
+| Availability | v2 (5xx + timeouts) / v2 requests, CloudWatch | ≤ 2% | Route 100% to v1 |
+| Latency | v2 p95 over the step, CloudWatch | ≤ 5 s (absolute; an agent is always slower than v1, so a relative threshold would always fail) | Route 100% to v1 |
+| Correctness | % of v2 responses that pass schema validation and whose numeric fields equal v1's for the same request | ≥ 95% | Route 100% to v1 |
+| Cost | (v2 compute + model usage) / v2 requests, vs v1 and budget | ≤ $0.01/request and total under budget | Route 100% to v1 |
+
+Steps 10% → 25% → 50% → 100%, fixed load per step (e.g., 10 min at constant rate).
+
+## Repo layout
+
+```
+STMTransitIntelligence/
+├── CLAUDE.md
+├── README.md, .gitignore, .env.example, requirements-dev.txt
+├── contracts/openapi.yaml
+├── docs/uml/              # PlantUML sources + rendered PNG/SVG (component, deployment,
+│                          # datamodel, seqingestion, seqrequest)
+├── docs/stm-data-analysis.md
+├── scripts/               # test_feeds.py (9 STM requests), inspect_pb.py (no API calls)
+├── ai-docs/               # prompts, skills, model/vendor config (course requirement)
+├── libs/transit_core/
+├── services/
+│   ├── poller/
+│   ├── api_v1/
+│   └── api_v2_agent/
+├── spark/
+│   ├── streaming/
+│   ├── batch/
+│   └── static_gtfs/
+├── infra/                 # docker-compose, API Gateway + CloudWatch config
+├── loadtest/              # Locust/k6
+├── tests/fixtures/        # real STM snapshots; develop against these, not the live API
+└── .github/workflows/
+```
+Every folder has a README describing its contents and owner.
+
+## Build order
+1. Contracts: OpenAPI spec, DynamoDB tables, S3 layout (above).
+2. **Poller deployed ASAP** — baselines need weeks of history and history only accumulates in real time.
+3. Static GTFS loader + batch job.
+4. v1 API on real baselines.
+5. Streaming job.
+6. v2 agent (reuse v1 functions as tools).
+7. API Gateway canary + CloudWatch dashboard/alarms + load test + fault injection.
+
+## Status (Oct 14, 2026)
+- Done: STM portal account + key; all three feeds tested; full analysis in `docs/stm-data-analysis.md`;
+  repo skeleton; UML in `docs/uml/`.
+- Next: (1) archive current GTFS zip (valid until Oct 25; new timetable Oct 26);
+  (2) AWS: budget + alerts, IAM user + MFA, region, cost allocation tags, S3 bucket + lifecycle rules,
+  SSM parameter for the STM key; (3) poller from laptop → S3, then Docker → EC2.
+
+## Open questions / assumptions
+- LLM provider (Bedrock vs OpenRouter) — decide before step 6.
+- Snapshot volume measured on one evening sample only; gzip ratio and silver size not yet measured.
+- Team size unknown in detail; course groups are 3–4.
+- EC2 single instance = single point of failure (acceptable for course; be ready to answer).
+- API Gateway → Lambda integration needs no public IP; if anything on EC2 must be reachable, use an Elastic IP.
+- Spark reading S3 needs `hadoop-aws` + matching AWS SDK jar and an IAM instance role (no keys in code).
+- i3 change rate unmeasured (plan: poll every minute for an hour, count distinct content hashes).
+
+## Slides
+`Transit-Reliability-Intelligence-API-Final.pptx` (D2 deck, 10 slides, pptxgenjs). Slide 6 still shows
+v1/v2 on EC2 → update to Lambda for D3. D3 deck should add: UML diagrams, cost monitoring
+(budget/thresholds/breakdown), v1/v2 status, criteria table, issues (App Runner closed → EC2;
+batch-only → streaming + batch; cost tagging → Lambda for v1/v2), what's left.
+
+## Preferences
+- Flag assumptions explicitly.
+- Explain the reasoning behind design choices, not just the steps.
+- I like to propose my own approach first before being offered alternatives.

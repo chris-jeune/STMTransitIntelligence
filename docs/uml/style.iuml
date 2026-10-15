@@ -1,0 +1,15 @@
+skinparam defaultFontName Arial
+skinparam defaultFontSize 12
+skinparam shadowing false
+skinparam roundCorner 8
+skinparam ArrowColor #4B5563
+skinparam componentStyle rectangle
+skinparam rectangleBorderColor #9CA3AF
+skinparam componentBorderColor #374151
+skinparam componentBackgroundColor #FFFFFF
+skinparam databaseBackgroundColor #F8FAFC
+skinparam nodeBackgroundColor #EEF2FF
+skinparam nodeBorderColor #6366F1
+skinparam packageBorderColor #9CA3AF
+skinparam titleFontSize 16
+skinparam titleFontStyle bold
