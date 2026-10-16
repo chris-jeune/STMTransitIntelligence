@@ -129,14 +129,35 @@ final_predicted_arrival, delay_s, schedule_relationship (cancelled/skipped → c
 **last prediction before the vehicle passed the stop**. Do not average all predictions.
 
 ### DynamoDB tables (keys designed from API queries)
-- **LiveState** — PK `route_id`, SK `vehicle_id`; trip_id, last_stop_id, delay_s, status, updated_at, ttl.
+- **LiveState** — PK `route_id`, SK `vehicle_id`; trip_id, current_stop_id, delay_s, status, occupancy_status,
+  latitude, longitude, bearing, updated_at, ttl (updated_at + 10 min). Positions > 2 min old are dropped.
+  delay_s = delay at the first trip-update stop with stop_sequence ≥ the vehicle's current_stop_sequence
+  (the two feeds are fetched seconds apart, so the bus may be 1–2 stops behind its trip update); null for
+  vehicles without a trip update (~12% in the fixture). Fetch both feeds back to back each poll.
 - **Baselines** — PK `route_id`, SK `stop_id#weekday#hour`; on_time_pct, mean_delay_s, p50_delay_s,
-  p90_delay_s, cancel_rate, sample_count, window (e.g. last 28 days), computed_at.
+  p90_delay_s, mad_delay_s, cancel_rate, headway_cv, bunching_pct, excess_wait_s, sample_count, window
+  (e.g. last 28 days), computed_at. Headway fields: gaps between consecutive buses vs scheduled gaps;
+  bunched = gap < 25% of scheduled; excess wait = actual − scheduled average wait, sum(h²)/(2·sum(h)).
 - **Anomalies** — PK `route_id`, SK `detected_at`; stop_id, observed_delay_s, baseline_delay_s, z_score, ttl.
+  z_score is **robust**: 0.6745 × (observed − p50) / max(MAD, 30 s), flagged at |z| ≥ 3.5 when the baseline has
+  sample_count ≥ 30. Median/MAD instead of mean/std because delays are skewed and have extreme outliers;
+  the MAD floor stops near-always-on-time stops from flagging tiny delays. Thresholds to tune on real history.
+- **SegmentDelays** — PK `route_id`, SK `direction_id#from_stop_id#to_stop_id#weekday#hour`; mean/p50/p90
+  delay_change_s (delay gained between adjacent stops: delay propagation), sample_count, window, computed_at.
+- **Crowding** — PK `route_id`, SK `direction_id#weekday#hour`; crowded_pct (STANDING_ROOM_ONLY or worse),
+  occupancy_pct map, sample_count, window, computed_at. From vehicle positions ≤ 2 min old.
+- **PredictionAccuracy** — PK `route_id`, SK `horizon` (minutes ahead, e.g. `05-10`); mean_abs_error_s,
+  p90_abs_error_s, bias_s of STM's predictions vs the final prediction (proxy for actual), sample_count,
+  window, computed_at.
 - **RouteSummary** — PK `route_id`; reliability_score, on_time_pct_7d, cancel_rate_7d, trend, computed_at.
-  (So `GET /routes/{id}/reliability` is one key lookup.)
+  (So `GET /routes/{id}/reliability` is one key lookup.) reliability_score = % of observed scheduled stop
+  visits served on time; late, early, skipped and cancelled visits fail. No weights; depends on the
+  on-time window; harsher than rider experience on very frequent routes (headway fields cover that).
 - **Alerts** — PK `route_short_name`, SK `alert_key` (hash of route+direction+stops+start+French text);
-  direction (normalized), stop_ids (from stop_code), cause (parsed from French), texts, start, end, status, ttl.
+  direction_id (via directions.txt), stop_ids (from stop_code), cause (parsed from French), texts, start, end, status, ttl.
+  One record per route (a few alerts name several routes). cause ∈ construction | unplanned | road_conditions |
+  special_event | null (keyword rules on accent-folded French). Resolved = missing from the next snapshot;
+  ttl = last seen + 7 days. Poller skips unchanged i3 snapshots by hashing `alerts` only (header changes every call).
 - **RequestLog** — PK `request_id`; version, endpoint, latency_ms, status_code, llm_calls, tokens_in,
   tokens_out, cost_usd, created_at, ttl. (Cost per request + correctness evidence.)
 

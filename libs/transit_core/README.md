@@ -17,12 +17,14 @@ versions return identical numbers, which is what makes the canary correctness ch
 
 | Module | Contents |
 |---|---|
-| `schemas` | Dataclasses mirroring `docs/uml/03-data-model.puml`: StopObservation, LiveState, Baseline, Anomaly, RouteSummary, Alert, RequestLog |
+| `schemas` | Dataclasses mirroring `docs/uml/03-data-model.puml`: StopObservation, LiveState, Baseline, SegmentDelay, Crowding, PredictionAccuracy, Anomaly, RouteSummary, Alert, RequestLog |
 | `gtfs_time` | GTFS time parsing; service-day reference = noon minus 12 h (America/Montreal), correct on DST days |
-| `gtfs_static` | Load trips + stop_times from the STM zip or a directory, optionally filtered by trip_id |
-| `gtfs_rt` | Parse trip updates into per-stop predictions and per-trip statuses |
+| `gtfs_static` | Load trips + stop_times from the STM zip or a directory (optionally filtered by trip_id), stop_code → stop_id, directions |
+| `i3` | i3 service status → Alerts: cause from French text, stop_code / compass direction mapping, synthetic alert key, resolution when an alert disappears, change hash for the poller |
+| `gtfs_rt` | Parse trip updates (per-stop predictions, per-trip statuses) and vehicle positions |
 | `observations` | Build StopObservations: last prediction per stop, pending stops held back, cancelled trips expanded to their scheduled stops, `JoinStats` counts of dropped rows |
-| `metrics` | Delay, on-time window (−60 s / +300 s, team proposal), percentiles, `summarize` (Baselines fields) |
+| `service_metrics` | Delay propagation (segment deltas), headway regularity / bunching / excess wait time, crowding from vehicle positions, accuracy of STM's predictions by horizon |
+| `live_state` | LiveState rows: fresh vehicle positions joined to their trip update for the live delay |
+| `metrics` | Delay, on-time window (−60 s / +300 s, team proposal), percentiles, MAD, `reliability_score` (% of stop visits served on time), `summarize` (Baselines fields), robust z-score and anomaly rule |
 
-Not yet: vehicle positions / LiveState, i3 parsing, anomaly z-score, reliability score formula (undefined),
-S3 / DynamoDB access. Tests: `tests/transit_core/`.
+Not yet: S3 / DynamoDB access (needs the bucket and tables), RouteSummary 7-day trend. Tests: `tests/transit_core/`.

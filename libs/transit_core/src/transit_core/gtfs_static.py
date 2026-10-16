@@ -81,3 +81,18 @@ def load_schedule(source: str | Path, trip_ids: Iterable[str] | None = None) -> 
             row["stop_id"], parse_gtfs_time(t)
         )
     return schedule
+
+
+def load_stop_codes(source: str | Path) -> dict[str, str]:
+    """stop_code -> stop_id (i3 alerts name stops by stop_code)."""
+    return {r["stop_code"]: r["stop_id"] for r in _rows(Path(source), "stops.txt") if r.get("stop_code")}
+
+
+def load_directions(source: str | Path) -> dict[tuple[str, str], int]:
+    """(route_id, EAST|WEST|NORTH|SOUTH) -> direction_id, from STM's directions.txt."""
+    out: dict[tuple[str, str], int] = {}
+    for r in _rows(Path(source), "directions.txt"):
+        legacy = (r.get("direction_legacy") or "").upper()
+        if legacy and r.get("direction_id", "") != "":
+            out[(r["route_id"], legacy)] = int(r["direction_id"])
+    return out

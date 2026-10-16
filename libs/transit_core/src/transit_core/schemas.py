@@ -38,10 +38,14 @@ class LiveState:
     route_id: str  # PK
     vehicle_id: str  # SK
     trip_id: str
-    last_stop_id: str
-    delay_s: int | None
+    current_stop_id: str  # stop the bus is at or heading to
+    delay_s: int | None  # at the next predicted stop; None without a trip update
     status: str  # IN_TRANSIT, STOPPED
-    updated_at: str  # ISO 8601
+    occupancy_status: str | None
+    latitude: float
+    longitude: float
+    bearing: float | None
+    updated_at: str  # ISO 8601, when the position was measured
     ttl: int
 
 
@@ -55,7 +59,11 @@ class Baseline:
     mean_delay_s: float | None
     p50_delay_s: float | None
     p90_delay_s: float | None
+    mad_delay_s: float | None  # median absolute deviation, for the robust z-score
     cancel_rate: float | None
+    headway_cv: float | None  # std / mean of actual headways (0 = perfectly regular)
+    bunching_pct: float | None  # % of bus pairs closer than 25% of their scheduled gap
+    excess_wait_s: float | None  # actual minus scheduled average wait (frequent routes)
     sample_count: int
     window: str  # e.g. "last 28 days"
     computed_at: str  # ISO 8601
@@ -71,13 +79,66 @@ def baseline_sort_key(stop_id: str, weekday: int, hour: int) -> str:
 
 
 @dataclass(slots=True)
+class SegmentDelay:
+    """Delay propagation: how much delay a route gains (or recovers) between two consecutive stops."""
+
+    route_id: str  # PK
+    direction_id: int  # SK part
+    from_stop_id: str  # SK part
+    to_stop_id: str  # SK part
+    weekday: int  # SK part
+    hour: int  # SK part
+    mean_delay_change_s: float
+    p50_delay_change_s: float
+    p90_delay_change_s: float
+    sample_count: int
+    window: str
+    computed_at: str
+
+    @property
+    def sort_key(self) -> str:
+        return f"{self.direction_id}#{self.from_stop_id}#{self.to_stop_id}#{self.weekday}#{self.hour}"
+
+
+@dataclass(slots=True)
+class Crowding:
+    route_id: str  # PK
+    direction_id: int  # SK part
+    weekday: int  # SK part
+    hour: int  # SK part
+    crowded_pct: float  # % of vehicle observations at STANDING_ROOM_ONLY or worse
+    occupancy_pct: dict[str, float]  # % per occupancy_status
+    sample_count: int
+    window: str
+    computed_at: str
+
+    @property
+    def sort_key(self) -> str:
+        return f"{self.direction_id}#{self.weekday}#{self.hour}"
+
+
+@dataclass(slots=True)
+class PredictionAccuracy:
+    """How far STM's own arrival predictions move before the bus arrives."""
+
+    route_id: str  # PK
+    horizon: str  # SK: minutes ahead the prediction was made, e.g. "05-10"
+    mean_abs_error_s: float
+    p90_abs_error_s: float
+    bias_s: float  # mean(predicted - final): negative = STM predicted too early
+    sample_count: int
+    window: str
+    computed_at: str
+
+
+@dataclass(slots=True)
 class Anomaly:
     route_id: str  # PK
     detected_at: str  # SK, ISO 8601
     stop_id: str
     observed_delay_s: int
-    baseline_delay_s: float
-    z_score: float
+    baseline_delay_s: float  # baseline median (p50)
+    z_score: float  # robust z-score, see metrics.anomaly_z_score
     ttl: int
 
 

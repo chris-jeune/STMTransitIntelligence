@@ -156,9 +156,11 @@ The data exists only to compute the service's metrics, so each level is kept onl
 
 ### D11. i3 is normalized into an `Alerts` table
 - **Synthetic key:** hash of route + direction + stops + start time + French description; an alert missing from the next snapshot is marked resolved.
-- **Cause:** keyword rules on the French text in v1 ("travaux" → construction, "indépendante de notre volonté" → unplanned, ...).
+- **Cause:** keyword rules on the accent-folded French text ("indépendante de notre volonté" → unplanned, "travaux" → construction, "conditions de la route" → road_conditions, "événement spécial" → special_event). On the Oct 14 fixture (805 records): 408 construction, 108 unplanned, 3 road conditions, 2 special events, 284 none (line-level summaries "Votre ligne", suspended shuttles, metro station-access closures).
+- **One record per route:** 2 alerts name several routes (2 and 10 shuttle routes); each route gets its own record.
+- **Mapping coverage (full GTFS):** 743 of 747 `stop_code`s and 778 of 780 directions map; misses are counted, not dropped silently.
 - **Normalization:** French primary, direction normalized to GTFS `direction_id` via `directions.txt`, HTML stripped, `stop_code` → `stop_id`.
-- **DynamoDB `Alerts`:** PK `route_short_name`, SK alert key.
+- **DynamoDB `Alerts`:** PK `route_short_name`, SK alert key; TTL 7 days after an alert was last seen.
 - **Uses:** v2 agent tool, explaining missing arrivals, metro status.
 
 ### D12. Free-text causes justify the v2 agent
