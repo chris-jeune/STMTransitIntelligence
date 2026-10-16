@@ -6,10 +6,15 @@ Tool: Claude (claude.ai). Author of the prompts: Christian (Team AJC).
 Prompts are **verbatim**, typos included. Long text pasted from STM's website, tracebacks and
 terminal output are summarized in `[brackets]` instead of copied in full.
 
-## Phase A: D2 deck and technology choices (before Oct 14, 2026; not timestamped)
+Notes added Oct 16, 2026 (see [`../sessions/2026-10-16_repo-review-and-doc-fixes.md`](../sessions/2026-10-16_repo-review-and-doc-fixes.md)):
+- `test_feeds.py` in these prompts is the script now committed as `scripts/stm_test_feed.py`.
+- The session log cites **P39** (the ai-docs update), but its verbatim text was never recorded here.
+  Christian: paste it below from the claude.ai session if you still have it.
+- Only prompts that produced a file now in the repository, or that brought technical content into the
+  project, are kept. Numbers are the original ones, so gaps (P1, P5, P15, P26, P37, P38) are prompts
+  left out.
 
-**P1** — attachments: `COEN6313ProjectPresentation.pptx`, `Transit-Reliability-Intelligence-API-Project-Details-v3.pptx`, pasted text (an earlier architecture draft for the slides)
-> There are some information in COEN6313 that have to be in transit Reliability. There is also this information right in the text i pasted. created the final powerpoint slide especially the technology stack slide the cloud native ingestion and canary architecture slide the microservice and ai agent slide. and the problem statement slide. we should have one slide for problem and another for solution
+## Phase A: technology choices (before Oct 14, 2026; not timestamped)
 
 **P2**
 > is AWS App Runner Free? is amazon api gateway free is amazon cloud watch free. is amazon bedrock free?
@@ -19,9 +24,6 @@ terminal output are summarized in `[brackets]` instead of copied in full.
 
 **P4**
 > running spark as a batch goes againts the goal no. were gonna sent like 5/6 request per minute to build our history and compute stuff
-
-**P5**
-> Redo slide 5 and 6
 
 **P6**
 > so we replace bedrock with lambda?
@@ -51,11 +53,6 @@ terminal output are summarized in `[brackets]` instead of copied in full.
 
 **P14**
 > I am moving to claude code. give me all the context from this chat
-
-**P15**
-> Give me the names for this:
->
-> [pasted: STM developer portal's 10 steps for creating an application, adding APIs and creating an API key]
 
 **P16**
 > [pasted: STM portal section "Rate limit and request quota": 10 requests/second and 10,000 requests/day per developer, HTTP 400 vs 429 semantics]
@@ -92,12 +89,6 @@ terminal output are summarized in `[brackets]` instead of copied in full.
 **P25**
 > [pasted traceback: `KeyError: 'STM_API_KEY'`]
 
-**P26**
-> its running now. two questions:
->
-> * do you want me to send you the terminal output
-> * i ran setx earlier and it said it succeeded how do i delete it from my os
-
 **P27**
 > [pasted: terminal output of `test_feeds.py`: 3 polls each of vehicle positions and trip updates, field coverage, first decoded entities]
 
@@ -129,7 +120,4 @@ terminal output are summarized in `[brackets]` instead of copied in full.
 
 **P36**
 > go ahead
-
-**P37**
-> im not using claude.md for now so remove it
 

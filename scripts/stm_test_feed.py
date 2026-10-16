@@ -1,9 +1,9 @@
-"""Quick inspection of the STM GTFS-Realtime feeds.
+"""Quick inspection of the STM feeds (GTFS-RT trip updates, vehicle positions, i3 service status).
 
 Usage:
-    pip install gtfs-realtime-bindings requests
-    export STM_API_KEY="..."      # Windows: setx STM_API_KEY "..." then open a new terminal
-    python test_feeds.py
+    python -m pip install -r requirements-dev.txt
+    cp .env.example .env          # then put STM_API_KEY in .env (loaded with python-dotenv)
+    python scripts/stm_test_feed.py
 
 Uses 9 requests in total (3 feeds x 3 polls).
 """

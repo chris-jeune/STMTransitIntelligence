@@ -186,10 +186,10 @@ STMTransitIntelligence/
 ├── CLAUDE.md
 ├── README.md, .gitignore, .env.example, requirements-dev.txt
 ├── contracts/openapi.yaml
-├── docs/uml/              # PlantUML sources + rendered PNG/SVG (component, deployment,
+├── docs/uml/              # PlantUML sources; rendered PNG/SVG not committed yet (component, deployment,
 │                          # datamodel, seqingestion, seqrequest)
 ├── docs/stm-data-analysis.md
-├── scripts/               # test_feeds.py (9 STM requests), inspect_pb.py (no API calls)
+├── scripts/               # stm_test_feed.py (9 STM requests), inspect_pb.py (no API calls)
 ├── ai-docs/               # prompts, skills, model/vendor config (course requirement)
 ├── libs/transit_core/
 ├── services/

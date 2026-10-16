@@ -5,7 +5,7 @@
 | Used for | Tool | Vendor | Model | Configuration / environment |
 |---|---|---|---|---|
 | Architecture, STM data analysis, UML, slides, diagnostic scripts, repo skeleton | Claude (claude.ai web app, agentic workspace) | Anthropic | Configured model ID `claude-opus-5-5` (see note) | Tools enabled: web search, code execution in a sandboxed Linux workspace (Python 3, Node.js, Java), file read/write. Libraries used in the sandbox: `pptxgenjs` (slides), PlantUML 1.2025.4 and `@mermaid-js/mermaid-cli` (diagram rendering), `gtfs-realtime-bindings` / `protobuf` (feed decoding). |
-| Code development (planned) | Claude Code | Anthropic | TBD | To be recorded when first used. |
+| Repo review and doc fixes (from Oct 16, 2026); code development | Claude Code (desktop app, Code tab) on Windows 11, working directly in the local clone | Anthropic | `claude-opus-5-5` (shown by the tool) | Tools: file read/edit/write, shell (Git Bash / PowerShell) in the repo, run against the project `.venv` (Python 3.13.2). Context file: `CLAUDE.md`. Plugins: ECC plugin installed, whose GateGuard hook requires the AI to state facts (request, affected files) before its first shell command and each first file edit. No web search used so far. |
 
 **Note on the model ID:** the claude.ai session was configured for `claude-opus-5-5`. The app does not
 show which model served each individual message, so this is the configured model, not a per-message
@@ -14,6 +14,8 @@ guarantee.
 **Data shared with the development AI:** course project description (PDF), earlier team slides, STM's
 public documentation, one public i3 service-status response, terminal output of our diagnostic script.
 No API keys or credentials were shared.
+Claude Code has read access to the whole working directory, which includes the git-ignored `.env`;
+it has not opened that file, and no STM API calls are made from Claude Code sessions (fixtures only).
 
 ## 2. Runtime AI (the v2 agent): to be filled in when chosen
 

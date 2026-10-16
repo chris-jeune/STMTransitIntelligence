@@ -53,6 +53,8 @@
 
 - **Explicit disruptions:** 77 of 1,178 trips `CANCELED` (6.5%), 974 stop updates `SKIPPED`, 21 `NO_DATA`.
 - **Passed stops are removed from the feed.** A trip's updates start at its next stop, not stop 1.
+- **STM extension field:** every `FeedEntity` carries a non-standard field number 9000 (string, e.g. `"301713206_siri_xml"`, i.e. `<trip_id>_siri_xml`), apparently a reference to STM's SIRI feed. Standard parsers ignore it; we don't use it. Found with `scripts/inspect_pb.py` on Oct 16, 2026.
+- **The committed fixture is a different poll from the one above:** `tests/fixtures/sample_trip_updates.pb` has 1,105 trips (85 `CANCELED`), 32,111 stop updates (914 `SKIPPED`, 22 `NO_DATA`); `sample_vehicle_positions.pb` has 438 vehicles. Same field coverage.
 
 ### 3.3 GTFS-RT Vehicle Positions
 
