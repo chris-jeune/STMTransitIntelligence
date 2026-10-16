@@ -1,7 +1,45 @@
-# Models and vendors
+# Models, vendors and configuration
 
-| Where | Tool / model | Vendor | Purpose |
+## 1. Development-time AI (tools used to build the project)
+
+| Used for | Tool | Vendor | Model | Configuration / environment |
+|---|---|---|---|---|
+| Architecture, STM data analysis, UML, slides, diagnostic scripts, repo skeleton | Claude (claude.ai web app, agentic workspace) | Anthropic | Configured model ID `claude-opus-5-5` (see note) | Tools enabled: web search, code execution in a sandboxed Linux workspace (Python 3, Node.js, Java), file read/write. Libraries used in the sandbox: `pptxgenjs` (slides), PlantUML 1.2025.4 and `@mermaid-js/mermaid-cli` (diagram rendering), `gtfs-realtime-bindings` / `protobuf` (feed decoding). |
+| Code development (planned) | Claude Code | Anthropic | TBD | To be recorded when first used. |
+
+**Note on the model ID:** the claude.ai session was configured for `claude-opus-5-5`. The app does not
+show which model served each individual message, so this is the configured model, not a per-message
+guarantee.
+
+**Data shared with the development AI:** course project description (PDF), earlier team slides, STM's
+public documentation, one public i3 service-status response, terminal output of our diagnostic script.
+No API keys or credentials were shared.
+
+## 2. Runtime AI (the v2 agent): to be filled in when chosen
+
+The v2 agent uses a model to decide how to handle each request (which analytical tools to call).
+Candidates evaluated so far:
+
+| Option | Vendor | Cost model | Limits / notes |
 |---|---|---|---|
-| Design & analysis | Claude (claude.ai) | Anthropic | Architecture, STM data analysis, diagrams, slides |
-| Development | Claude Code | Anthropic | Code generation and review |
-| v2 agent runtime | TBD (Amazon Bedrock or OpenRouter) | TBD | Tool selection in the v2 agent |
+| Amazon Bedrock | AWS | Pay per input/output token; no always-free allowance; payable from AWS credits | Same cloud as the rest of the system; IAM authentication, no extra key |
+| OpenRouter, free models (`:free`) | OpenRouter | $0 per token | 20 requests/min; 50 requests/day without credits, 1,000/day after a one-time $10 purchase; free model list changes over time; model must support tool calling |
+
+Fill in once decided:
+
+| Setting | Value |
+|---|---|
+| Provider / endpoint | |
+| Model ID (exact, with version) | |
+| Fallback model(s) | |
+| Temperature | |
+| Max output tokens | |
+| Max tool-calling steps per request | |
+| Request timeout | |
+| System prompt | `services/api_v2_agent/prompts/system.md` (path to create) |
+| Tool definitions | `services/api_v2_agent/tools.py` (path to create) |
+| Where the API key is stored | AWS SSM Parameter Store (never in the repo) |
+| Per-request usage recorded | LLM calls, input tokens, output tokens, cost (DynamoDB `RequestLog` + CloudWatch) |
+
+Version the system prompt and tool definitions in git, like code. A prompt change can change v2's
+behaviour as much as a code change.
