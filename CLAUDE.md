@@ -148,7 +148,7 @@ final_predicted_arrival, delay_s, schedule_relationship (cancelled/skipped → c
 ### On-time definition (team decision, document it)
 Proposal: between 1 min early and 5 min late. Agencies differ — flag explicitly in report.
 
-## STM data facts (verified Oct 14, 2026 — details in docs/stm-data-analysis.md)
+## STM data facts (verified Oct 14, 2026; static GTFS Oct 16 — details in docs/stm-data-analysis.md)
 - Endpoints (header `apikey`; shared client secret is unused):
   - `https://api.stm.info/pub/od/gtfs-rt/ic/v2/tripUpdates` (protobuf, ~1 MB, refresh ~10–20 s)
   - `https://api.stm.info/pub/od/gtfs-rt/ic/v2/vehiclePositions` (protobuf, ~43 KB, refresh 20 s)
@@ -160,13 +160,21 @@ Proposal: between 1 min early and 5 min late. Agencies differ — flag explicitl
   `stop_sequence`, `stop_id`, explicit `CANCELED` trips / `SKIPPED` stops. Passed stops drop out of the feed.
 - Delay = predicted − (local midnight of `start_date` + stop_times seconds). Keep the last prediction per
   (trip_id, start_date, stop_sequence). Join static on (trip_id, stop_sequence).
-- Metro has no timetable (frequencies.txt) → reliability metrics are **buses only**; metro via i3.
+- Metro is timetabled in static GTFS (4 routes, 13,824 trips) but **absent from GTFS-RT** → no predictions →
+  reliability metrics are **buses only**; metro via i3.
+- Static join: `route_id` = `route_short_name` (all 210 routes); ~99.5% of realtime trip_ids are in trips.txt.
+  `directions.txt` maps (route_id, direction_id) → Est/Ouest/Nord/Sud (+ EAST/WEST/... legacy) → use it to
+  map i3's E/W/N/S to direction_id.
 - Cancellations counted only from explicit flags, never from trips missing in the feed.
 - Vehicle positions: occupancy_status on all vehicles; drop positions older than 2 min.
 - i3: cause/effect always null (cause only in French text), no alert ID, direction E/W/N/S,
   stops as stop_code, flat entity list, some English text null.
-- GTFS versions: schedule changes Jan 5, Mar 23, Jun 15, Aug 24, Oct 26 (2026); only one previous
-  version stays online → archive every version.
+- GTFS versions: schedule changes Jan 5, Mar 23, Jun 15, Aug 24, Oct 26 (2026). A zip can span two periods
+  (service_id prefix = period): `20261007130000_26N` is valid Aug 24, 2026 → Jan 3, 2027 (periods 26S + 26N).
+  Versions overlap → join against the newest version valid on the service date. Only one previous version
+  stays online (per STM) → archive every version; manifest in `spark/static_gtfs/gtfs_versions.md`.
+- Static files actually in the zip: agency, calendar, calendar_dates, directions, feed_info, route_patterns,
+  routes, shapes, stop_times, stops, translations, trips (no frequencies, no fare files).
 
 ## Draft canary criteria table (thresholds are proposals — agree as a team)
 
@@ -216,10 +224,11 @@ Every folder has a README describing its contents and owner.
 6. v2 agent (reuse v1 functions as tools).
 7. API Gateway canary + CloudWatch dashboard/alarms + load test + fault injection.
 
-## Status (Oct 14, 2026)
+## Status (Oct 16, 2026)
 - Done: STM portal account + key; all three feeds tested; full analysis in `docs/stm-data-analysis.md`;
-  repo skeleton; UML in `docs/uml/`.
-- Next: (1) archive current GTFS zip (valid until Oct 25; new timetable Oct 26);
+  repo skeleton; UML in `docs/uml/`; GTFS `20261007130000_26N` archived locally (covers through Jan 3, 2027;
+  not yet in S3).
+- Next: (1) upload archived GTFS to S3 once the bucket exists;
   (2) AWS: budget + alerts, IAM user + MFA, region, cost allocation tags, S3 bucket + lifecycle rules,
   SSM parameter for the STM key; (3) poller from laptop → S3, then Docker → EC2.
 
