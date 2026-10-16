@@ -1,4 +1,4 @@
-# poller — Owner: Christian
+# poller — Owner: Christian (code); Anuli (container and EC2 deployment)
 
 Polls STM and lands raw snapshots in S3. Nothing else.
 

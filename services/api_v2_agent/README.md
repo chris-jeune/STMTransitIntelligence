@@ -1,4 +1,4 @@
-# api_v2_agent — Owner: TBD
+# api_v2_agent — Owner: Jeff
 
 AI agent version (FastAPI on AWS Lambda). Same contract as v1. An LLM selects which `transit_core`
 tools to call (reliability metrics, live status, anomalies, alerts), loops until it can answer, and writes

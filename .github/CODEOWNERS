@@ -1,0 +1,28 @@
+# Code owners: GitHub requests a review from these people on every PR that touches their paths.
+# The last matching pattern wins, so general rules come first and specific ones after.
+# Christian = data pipeline, Anuli = infrastructure and deployment, Jeff = API, v1 and v2.
+
+# Default: repo-wide docs (README, CLAUDE.md, docs/, ai-docs/, scripts/, tests/)
+*                         @chris-jeune
+
+# Data pipeline (Christian)
+/services/poller/         @chris-jeune
+/spark/                   @chris-jeune
+
+# Shared library: owned by Christian, changes reviewed by Jeff
+/libs/transit_core/       @chris-jeune @JeffZhang852
+
+# API (Jeff)
+/contracts/               @JeffZhang852
+/services/api_v1/         @JeffZhang852
+/services/api_v2_agent/   @JeffZhang852
+
+# Infrastructure, deployment, CI/CD, load tests (Anuli)
+/infra/                   @Nuli-O
+/loadtest/                @Nuli-O
+/.github/                 @Nuli-O
+Dockerfile                @Nuli-O
+docker-compose*.yml       @Nuli-O
+
+# This file itself
+/.github/CODEOWNERS       @chris-jeune

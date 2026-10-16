@@ -1,4 +1,4 @@
-# transit_core
+# transit_core — Owner: Christian (changes reviewed by Jeff)
 
 Shared Python library used by the pipeline, v1 and v2.
 
