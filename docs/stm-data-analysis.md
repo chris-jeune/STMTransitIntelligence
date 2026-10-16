@@ -53,6 +53,9 @@
 
 - **Explicit disruptions:** 77 of 1,178 trips `CANCELED` (6.5%), 974 stop updates `SKIPPED`, 21 `NO_DATA`.
 - **Passed stops are removed from the feed.** A trip's updates start at its next stop, not stop 1.
+- **Far-ahead predictions are just the schedule.** In the fixture, the predicted time equals the scheduled time for 38% of stops less than 10 min ahead, 79% at 20–30 min and 99% at 2 h+. A single snapshot therefore says little about delays; only the last prediction before a stop is passed does (D2). Measured Oct 16 with `transit_core` against the full GTFS.
+- **Join gaps:** 73 stop updates (5 trips) have a `trip_id` missing from `trips.txt`, and 124 have a `stop_sequence` that doesn't exist for their trip (likely detours). They can't get a scheduled time; `transit_core` counts them in `JoinStats` instead of dropping them silently.
+- **Cancelled trips carry no stop updates** (0 of 85), so stop-level cancellation rates require expanding each cancelled trip to its scheduled stops from `stop_times.txt`.
 - **STM extension field:** every `FeedEntity` carries a non-standard field number 9000 (string, e.g. `"301713206_siri_xml"`, i.e. `<trip_id>_siri_xml`), apparently a reference to STM's SIRI feed. Standard parsers ignore it; we don't use it. Found with `scripts/inspect_pb.py` on Oct 16, 2026.
 - **The committed fixture is a different poll from the one above:** `tests/fixtures/sample_trip_updates.pb` has 1,105 trips (85 `CANCELED`), 32,111 stop updates (914 `SKIPPED`, 22 `NO_DATA`); `sample_vehicle_positions.pb` has 438 vehicles. Same field coverage.
 
@@ -88,7 +91,7 @@ Since `arrival.delay` is never provided:
 **delay = predicted arrival − scheduled arrival**
 
 - `predicted arrival` = GTFS-RT `arrival.time` (fallback: `departure.time`).
-- `scheduled arrival` = local midnight of `start_date` (America/Montreal) + the `stop_times.txt` time in seconds.
+- `scheduled arrival` = "noon minus 12 h" of `start_date` (America/Montreal) + the `stop_times.txt` time in seconds. This is the GTFS reference time; it equals local midnight except on DST change days (Nov 1, 2026 is in our collection window), where midnight would shift every scheduled time by an hour.
 
 Using `start_date` as the service day handles times past 24:00. **The static GTFS join is a core part of the pipeline.**
 

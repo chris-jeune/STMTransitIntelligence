@@ -2,3 +2,5 @@ gtfs-realtime-bindings
 requests
 python-dotenv
 pytest
+tzdata
+-e libs/transit_core

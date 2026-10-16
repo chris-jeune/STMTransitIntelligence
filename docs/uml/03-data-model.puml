@@ -54,7 +54,7 @@ package "DynamoDB (operational store)" #F8FAFC {
     PK route_short_name : S
     SK alert_key : S  // hash(route, dir, stops, start, fr text)
     --
-    direction : S  // normalized from E/W/N/S
+    direction_id : N  // GTFS 0/1, mapped from E/W/N/S via directions.txt
     stop_ids : SS  // mapped from stop_code
     cause : S  // parsed from French text
     header_fr : S
@@ -88,26 +88,29 @@ package "S3 data lake (history)" #F8FAFC {
     payload : gzip bytes (unchanged)
   }
   class StopObservation <<curated/stop_observations (Parquet, 35 days)>> {
-    start_date  // service day from GTFS-RT
+    start_date  // service day from GTFS-RT (YYYYMMDD)
     trip_id
     route_id
+    direction_id  // 0/1, links to directions.txt and Alerts
     stop_id
     stop_sequence
-    scheduled_arrival  // start_date midnight + stop_times
-    final_predicted_arrival  // last prediction before stop drops out
-    delay_s  // predicted - scheduled
-    schedule_relationship
-    weekday
-    hour
+    scheduled_arrival  // epoch s: noon-12h of start_date (America/Montreal) + stop_times arrival
+    final_predicted_arrival  // last prediction before stop drops out; null if SKIPPED/CANCELED
+    delay_s  // predicted - scheduled; null if SKIPPED/CANCELED
+    schedule_relationship  // SCHEDULED | SKIPPED | CANCELED (cancelled trip: one row per scheduled stop)
+    gtfs_version  // static feed_version used for the join
+    weekday  // of scheduled_arrival, local time, 0 = Monday
+    hour  // of scheduled_arrival, local time
   }
   class StaticSchedule <<static/gtfs_version=…>> {
-    routes, trips, stops,
-    stop_times, calendar
+    routes, trips, stops, stop_times,
+    calendar, calendar_dates,
+    directions, feed_info
   }
 }
 
 RawSnapshot --> StopObservation : streaming / batch:\nparse + keep last prediction\nper (trip, stop)
-StaticSchedule --> StopObservation : join on trip_id,\nstop_sequence (version by date)
+StaticSchedule --> StopObservation : join on trip_id,\nstop_sequence (newest version\nvalid on the service date)
 StopObservation --> Baselines : hourly aggregation
 StopObservation --> RouteSummary : hourly aggregation
 StopObservation --> Anomalies : live delay vs baseline

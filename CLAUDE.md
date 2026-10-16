@@ -158,7 +158,8 @@ Proposal: between 1 min early and 5 min late. Agencies differ — flag explicitl
   (stop until next day); HTTP 429 = API global limit (back off, retry).
 - Trip updates give absolute `arrival.time` only (**`arrival.delay` never present**), plus `start_date`,
   `stop_sequence`, `stop_id`, explicit `CANCELED` trips / `SKIPPED` stops. Passed stops drop out of the feed.
-- Delay = predicted − (local midnight of `start_date` + stop_times seconds). Keep the last prediction per
+- Delay = predicted − (noon minus 12 h of `start_date`, America/Montreal, + stop_times seconds; equals
+  local midnight except on DST days, e.g. Nov 1, 2026). Keep the last prediction per
   (trip_id, start_date, stop_sequence). Join static on (trip_id, stop_sequence).
 - Metro is timetabled in static GTFS (4 routes, 13,824 trips) but **absent from GTFS-RT** → no predictions →
   reliability metrics are **buses only**; metro via i3.
