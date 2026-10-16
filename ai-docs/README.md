@@ -23,13 +23,6 @@ This folder answers the project's "Vibe Coding" requirement:
 1. Copy `sessions/_TEMPLATE.md` to `sessions/YYYY-MM-DD_<topic>.md` and fill it in.
 2. Put the prompts you typed, verbatim, in `prompts/YYYY-MM-DD_<topic>.md`, numbered `P1`, `P2`, …
 3. Add a row to `traceability.md` for every file the session produced or changed.
-4. In commits that contain AI-generated code or docs, add a trailer pointing to the log:
-
-   ```
-   AI-Session: ai-docs/sessions/2026-10-14_architecture-and-stm-analysis.md
-   ```
-
-   `git log --grep "AI-Session"` then lists every AI-assisted commit.
 
 ## Rules
 
