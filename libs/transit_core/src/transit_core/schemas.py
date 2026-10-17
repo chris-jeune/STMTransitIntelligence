@@ -141,6 +141,11 @@ class Anomaly:
     z_score: float  # robust z-score, see metrics.anomaly_z_score
     ttl: int
 
+    @property
+    def sort_key(self) -> str:
+        """detected_at#stop_id: several stops of a route can be flagged in the same minute."""
+        return f"{self.detected_at}#{self.stop_id}"
+
 
 @dataclass(slots=True)
 class RouteSummary:
@@ -148,7 +153,7 @@ class RouteSummary:
     reliability_score: float | None
     on_time_pct_7d: float | None
     cancel_rate_7d: float | None
-    trend: str  # improving, stable, worsening
+    trend: str | None  # improving, stable, worsening; None without enough history
     computed_at: str  # ISO 8601
 
 

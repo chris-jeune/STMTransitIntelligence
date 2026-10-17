@@ -115,8 +115,10 @@ Rejected / changed:
 ## Data contracts
 
 ### S3 layout
-- `raw/feed={trip_updates|vehicle_positions|i3}/date=YYYY-MM-DD/hour=HH/<batch>.gz` — immutable, gzipped
-  batches; **S3 lifecycle: delete after 3 days** (bronze).
+- `raw/feed={trip_updates|vehicle_positions|i3}/date=YYYY-MM-DD/hour=HH/<first>-<last>.jsonl.gz` — immutable
+  ~10-min batches; **S3 lifecycle: delete after 3 days** (bronze). Hours are **UTC** (no duplicate hour at DST).
+  Each line: `{"feed", "fetched_at", "payload_b64"}` with the unchanged response; Spark reads it with
+  `spark.read.json`. Code: `transit_core.s3`.
 - `curated/stop_observations/` — Parquet, partitioned by date; **delete after 35 days** (silver).
 - Gold = DynamoDB aggregates, kept permanently. Pattern: tiered retention with rollups (medallion).
 - `static/gtfs_version=<v>/` — routes, trips, stops, stop_times, calendar.
@@ -129,6 +131,8 @@ final_predicted_arrival, delay_s, schedule_relationship (cancelled/skipped → c
 **last prediction before the vehicle passed the stop**. Do not average all predictions.
 
 ### DynamoDB tables (keys designed from API queries)
+Code: `transit_core.dynamo` (records ↔ items, batch put, get, query by route). Composite sort keys are stored
+in attribute `sk`; table names = `TABLE_PREFIX` env var + name. None / empty values are omitted from items.
 - **LiveState** — PK `route_id`, SK `vehicle_id`; trip_id, current_stop_id, delay_s, status, occupancy_status,
   latitude, longitude, bearing, updated_at, ttl (updated_at + 10 min). Positions > 2 min old are dropped.
   delay_s = delay at the first trip-update stop with stop_sequence ≥ the vehicle's current_stop_sequence
@@ -138,7 +142,7 @@ final_predicted_arrival, delay_s, schedule_relationship (cancelled/skipped → c
   p90_delay_s, mad_delay_s, cancel_rate, headway_cv, bunching_pct, excess_wait_s, sample_count, window
   (e.g. last 28 days), computed_at. Headway fields: gaps between consecutive buses vs scheduled gaps;
   bunched = gap < 25% of scheduled; excess wait = actual − scheduled average wait, sum(h²)/(2·sum(h)).
-- **Anomalies** — PK `route_id`, SK `detected_at`; stop_id, observed_delay_s, baseline_delay_s, z_score, ttl.
+- **Anomalies** — PK `route_id`, SK `detected_at#stop_id` (several stops can flag in the same minute); stop_id, observed_delay_s, baseline_delay_s, z_score, ttl.
   z_score is **robust**: 0.6745 × (observed − p50) / max(MAD, 30 s), flagged at |z| ≥ 3.5 when the baseline has
   sample_count ≥ 30. Median/MAD instead of mean/std because delays are skewed and have extreme outliers;
   the MAD floor stops near-always-on-time stops from flagging tiny delays. Thresholds to tune on real history.
@@ -150,6 +154,8 @@ final_predicted_arrival, delay_s, schedule_relationship (cancelled/skipped → c
   p90_abs_error_s, bias_s of STM's predictions vs the final prediction (proxy for actual), sample_count,
   window, computed_at.
 - **RouteSummary** — PK `route_id`; reliability_score, on_time_pct_7d, cancel_rate_7d, trend, computed_at.
+  All over the last 7 days. trend: this week's reliability vs the week before, > +2 points improving,
+  < −2 worsening, else stable; null when either week has < 100 stop visits (`metrics.route_summaries`).
   (So `GET /routes/{id}/reliability` is one key lookup.) reliability_score = % of observed scheduled stop
   visits served on time; late, early, skipped and cancelled visits fail. No weights; depends on the
   on-time window; harsher than rider experience on very frequent routes (headway fields cover that).

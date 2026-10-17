@@ -12,10 +12,12 @@ inflate the standard deviation and hide real anomalies.
 from __future__ import annotations
 
 import math
+from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
-from .schemas import CANCELED, SKIPPED, Baseline, StopObservation
+from .schemas import CANCELED, SKIPPED, Baseline, RouteSummary, StopObservation
 
 ON_TIME_EARLY_S = 60
 ON_TIME_LATE_S = 300
@@ -125,3 +127,41 @@ def summarize(observations: Iterable[StopObservation]) -> DelaySummary:
         cancel_rate=cancelled / total,
         reliability_score=100 * sum(is_on_time(d) for d in delays) / total,
     )
+
+
+# --- route summaries -----------------------------------------------------------------------------
+
+SUMMARY_WINDOW_S = 7 * 86400
+TREND_DELTA_PTS = 2.0  # reliability change (percentage points) that counts as a trend
+MIN_TREND_VISITS = 100  # stop visits needed in each week before a trend is reported
+
+
+def route_summaries(observations: Iterable[StopObservation], now: int,
+                    computed_at: str | None = None) -> list[RouteSummary]:
+    """One RouteSummary per route with stop visits in the last 7 days (by scheduled_arrival).
+
+    reliability_score, on_time_pct_7d and cancel_rate_7d cover [now - 7 d, now). trend compares
+    this week's reliability with the 7 days before: more than +2 points is "improving", less than
+    -2 "worsening", otherwise "stable"; None when either week has fewer than 100 stop visits.
+    Pass the last 14 days of observations.
+    """
+    this_week: dict[str, list[StopObservation]] = defaultdict(list)
+    last_week: dict[str, list[StopObservation]] = defaultdict(list)
+    for o in observations:
+        age = now - o.scheduled_arrival
+        if 0 <= age < SUMMARY_WINDOW_S:
+            this_week[o.route_id].append(o)
+        elif SUMMARY_WINDOW_S <= age < 2 * SUMMARY_WINDOW_S:
+            last_week[o.route_id].append(o)
+
+    stamp = computed_at or datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    out = []
+    for route, rows in sorted(this_week.items()):
+        s = summarize(rows)
+        before = last_week.get(route, [])
+        trend = None
+        if len(rows) >= MIN_TREND_VISITS and len(before) >= MIN_TREND_VISITS:
+            delta = s.reliability_score - reliability_score(before)
+            trend = "improving" if delta > TREND_DELTA_PTS else "worsening" if delta < -TREND_DELTA_PTS else "stable"
+        out.append(RouteSummary(route, s.reliability_score, s.on_time_pct, s.cancel_rate, trend, stamp))
+    return out

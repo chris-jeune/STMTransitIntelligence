@@ -25,6 +25,9 @@ versions return identical numbers, which is what makes the canary correctness ch
 | `observations` | Build StopObservations: last prediction per stop, pending stops held back, cancelled trips expanded to their scheduled stops, `JoinStats` counts of dropped rows |
 | `service_metrics` | Delay propagation (segment deltas), headway regularity / bunching / excess wait time, crowding from vehicle positions, accuracy of STM's predictions by horizon |
 | `live_state` | LiveState rows: fresh vehicle positions joined to their trip update for the live delay |
-| `metrics` | Delay, on-time window (−60 s / +300 s, team proposal), percentiles, MAD, `reliability_score` (% of stop visits served on time), `summarize` (Baselines fields), robust z-score and anomaly rule |
+| `dynamo` | DynamoDB: records ↔ items (Decimal, omitted None/empty), batch put, get, query by route / sort-key prefix, `create_tables` for tests and DynamoDB Local |
+| `s3` | Data lake keys (UTC partitions), raw batches as gzipped JSON Lines, upload / list / read |
+| `metrics` | Delay, on-time window (−60 s / +300 s, team proposal), percentiles, MAD, `reliability_score` (% of stop visits served on time), `summarize` (Baselines fields), robust z-score and anomaly rule, `route_summaries` (7-day RouteSummary with weekly trend) |
 
-Not yet: S3 / DynamoDB access (needs the bucket and tables), RouteSummary 7-day trend. Tests: `tests/transit_core/`.
+All modules are pure Python; `dynamo` and `s3` take a boto3 resource / client, so tests use moto (no AWS needed).
+Tests: `tests/transit_core/`.

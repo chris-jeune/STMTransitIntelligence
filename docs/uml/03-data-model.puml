@@ -41,7 +41,7 @@ package "DynamoDB (operational store)" #F8FAFC {
   }
   class Anomalies <<table>> {
     PK route_id : S
-    SK detected_at : S
+    SK detected_at#stop_id : S
     --
     stop_id : S
     observed_delay_s : N
@@ -87,7 +87,7 @@ package "DynamoDB (operational store)" #F8FAFC {
     reliability_score : N  // % of observed stop visits served on time (late, early, skipped, cancelled = fail)
     on_time_pct_7d : N
     cancel_rate_7d : N
-    trend : S  // improving, stable, worsening
+    trend : S  // improving, stable, worsening (vs previous 7 days, +/-2 pts); null if < 100 visits
     computed_at : S
   }
   class Alerts <<table>> {
