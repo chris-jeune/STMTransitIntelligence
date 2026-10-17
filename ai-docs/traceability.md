@@ -31,5 +31,12 @@ not yet checked against real data).
 | Folder `README.md` files | Documentation | S1, S2 | S1 P36; S2 P2 | Manually verified by Christian (Oct 16) | verified |
 | `ai-docs/*` (S1 files) | Documentation | S1 | P39 | Manually verified by Christian (Oct 16) | verified |
 | `ai-docs/*` (S2 changes and files) | Documentation | S2 | P2 | Manually verified by Christian (Oct 16) | verified |
+| `.github/CODEOWNERS`, folder `README.md` owner lines, `contracts/README.md` | Config / docs | S2 | P10–P13 | — | pending review |
+| `spark/static_gtfs/gtfs_versions.md` | Manifest | S2 | P21–P22 | Values computed by the AI from the zip (SHA-256, size, feed_info) | pending review |
+| `docs/stm-data-analysis.md`, `CLAUDE.md` (GTFS findings, noon-minus-12 h rule, metrics, tables) | Documentation | S2 | P23, P27, P29–P41 | Figures from AI runs on the fixtures and the full GTFS zip | pending review |
+| `docs/uml/03-data-model.puml` (S2 changes) | Diagram | S2 | P27, P31, P33, P37, P41 | Edited as text, not rendered | pending review |
+| `libs/transit_core/` (pyproject, all modules) | Code | S2 | P26, P29–P41 | 72 pytest tests pass (AI-run); real-data runs on the full GTFS | pending review |
+| `tests/transit_core/`, `tests/fixtures/gtfs_subset/` | Tests / data | S2 | P26, P39, P41 | Tests pass; subset cut from STM's zip by `make_gtfs_fixture.py` | pending review |
+| `scripts/make_gtfs_fixture.py`, `requirements-dev.txt`, `.gitignore` | Code / config | S2 | P26, P39, P41 | Script run to produce the fixture | pending review |
 
 Update the **Status** column as the team checks each item. Add rows for every new AI-assisted artifact.
