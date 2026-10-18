@@ -1,0 +1,46 @@
+service: transit-api-v1
+frameworkVersion: '3'
+
+provider:
+  name: aws
+  runtime: python3.11
+  region: ${env:AWS_REGION, 'ca-central-1'}
+  stage: ${env:STAGE, 'dev'}
+  environment:
+    MOCK_MODE: "false"
+    PYTHONPATH: /var/task:/var/task/vendor
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action:
+            - dynamodb:GetItem
+            - dynamodb:Query
+          Resource:
+            - arn:aws:dynamodb:*:*:table/RouteSummary
+            - arn:aws:dynamodb:*:*:table/Anomalies
+            - arn:aws:dynamodb:*:*:table/Alerts
+
+package:
+  patterns:
+    - 'v1_main.py'
+    - 'libs/**'
+    - 'contracts/**'
+    - 'vendor/**'
+    - '!**/__pycache__/**'
+    - '!**/*.pyc'
+    - '!**/.venv/**'
+
+functions:
+  api:
+    handler: v1_main.handler
+    timeout: 10
+    memorySize: 512
+    events:
+      - httpApi:
+          path: /routes/{route_id}/reliability
+          method: GET
+
+# NOTE — serverless packages from this directory.
+# Run ./build.sh before `serverless deploy` to stage libs/, contracts/,
+# and the vendored pip deps into this folder. The staged copies are gitignored.

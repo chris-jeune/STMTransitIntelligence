@@ -1,8 +1,258 @@
-# Placeholder. The API contract is designed on SwaggerHub and exported here.
-# Rule: every response field must exist in BOTH v1 and v2 (a client must not be able to tell them apart).
-openapi: 3.0.3
+openapi: 3.1.0
 info:
   title: Transit Reliability Intelligence API
+  description: Reliability intelligence for STM bus routes. Served by v1 (microservice)
+    and v2 (AI agent).
   version: 0.1.0
-  description: Reliability intelligence for STM bus routes. Served by v1 (microservice) and v2 (AI agent).
-paths: {}
+paths:
+  /routes/{route_id}/reliability:
+    get:
+      summary: Get reliability metrics for a route
+      operationId: get_reliability_routes__route_id__reliability_get
+      parameters:
+      - name: route_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Route Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReliabilityResponse'
+        '404':
+          description: Route not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected failure.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+components:
+  schemas:
+    AlertSummary:
+      properties:
+        alert_key:
+          type: string
+          title: Alert Key
+          description: Stable hash of (route, direction, stops, window).
+        cause:
+          type: string
+          title: Cause
+          description: Normalized cause parsed from the French i3 text.
+          examples:
+          - CONSTRUCTION
+          - ACCIDENT
+          - WEATHER
+        header_fr:
+          type: string
+          title: Header Fr
+          description: Short French headline.
+        header_en:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Header En
+          description: Short English headline, if translated.
+        description_fr:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description Fr
+          description: Full French description, if provided.
+        description_en:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description En
+          description: Full English description, if translated.
+        start:
+          type: integer
+          title: Start
+          description: Alert start time (Unix epoch seconds).
+        end:
+          type: integer
+          title: End
+          description: Alert end time (Unix epoch seconds).
+        status:
+          type: string
+          enum:
+          - active
+          - resolved
+          title: Status
+          description: Current alert status.
+      additionalProperties: false
+      type: object
+      required:
+      - alert_key
+      - cause
+      - header_fr
+      - start
+      - end
+      - status
+      title: AlertSummary
+      description: 'Subset of the Alerts DynamoDB table exposed to API clients.
+
+
+        Alerts are keyed in DynamoDB by route_short_name, but the response
+
+        reports them under the route_id the client requested. Mapping is
+
+        handled in transit_core.'
+    AnomalySummary:
+      properties:
+        detected_at:
+          type: string
+          title: Detected At
+          description: ISO 8601 timestamp of detection (also the sort key in DynamoDB).
+        stop_id:
+          type: string
+          title: Stop Id
+          description: Stop where the anomaly was observed.
+        observed_delay_s:
+          type: number
+          title: Observed Delay S
+          description: Observed delay, in seconds.
+        baseline_delay_s:
+          type: number
+          title: Baseline Delay S
+          description: Baseline (expected) delay at that stop/hour, in seconds.
+        z_score:
+          type: number
+          title: Z Score
+          description: Standard score of the observed vs. baseline delay.
+      additionalProperties: false
+      type: object
+      required:
+      - detected_at
+      - stop_id
+      - observed_delay_s
+      - baseline_delay_s
+      - z_score
+      title: AnomalySummary
+      description: Subset of the Anomalies DynamoDB table exposed to API clients.
+    ErrorResponse:
+      properties:
+        detail:
+          type: string
+          title: Detail
+          description: Human-readable error message.
+      additionalProperties: false
+      type: object
+      required:
+      - detail
+      title: ErrorResponse
+      description: Standard error body for 4xx / 5xx responses.
+    HTTPValidationError:
+      properties:
+        detail:
+          items:
+            $ref: '#/components/schemas/ValidationError'
+          type: array
+          title: Detail
+      type: object
+      title: HTTPValidationError
+    ReliabilityResponse:
+      properties:
+        route_id:
+          type: string
+          title: Route Id
+          description: STM route identifier (route_id, not route_short_name).
+        reliability_score:
+          type: number
+          maximum: 1.0
+          minimum: 0.0
+          title: Reliability Score
+          description: Composite reliability score (0.0 – 1.0).
+        on_time_pct_7d:
+          type: number
+          maximum: 100.0
+          minimum: 0.0
+          title: On Time Pct 7D
+          description: Percentage of trips on time over the last 7 days.
+        cancel_rate_7d:
+          type: number
+          maximum: 1.0
+          minimum: 0.0
+          title: Cancel Rate 7D
+          description: Cancellation rate over the last 7 days (0.0 – 1.0).
+        trend:
+          type: string
+          enum:
+          - improving
+          - stable
+          - worsening
+          title: Trend
+          description: Direction of change vs. the prior period.
+        computed_at:
+          type: string
+          title: Computed At
+          description: ISO 8601 timestamp of when the underlying summary was computed.
+        active_alerts:
+          items:
+            $ref: '#/components/schemas/AlertSummary'
+          type: array
+          title: Active Alerts
+          description: Currently active service alerts affecting this route.
+        recent_anomalies:
+          items:
+            $ref: '#/components/schemas/AnomalySummary'
+          type: array
+          title: Recent Anomalies
+          description: Recent anomalies for this route, newest first.
+        explanation:
+          type: string
+          title: Explanation
+          description: Natural-language summary. Template-generated in v1; LLM-written
+            in v2. Wording may differ — this is the only field that is allowed to
+            vary between versions.
+      additionalProperties: false
+      type: object
+      required:
+      - route_id
+      - reliability_score
+      - on_time_pct_7d
+      - cancel_rate_7d
+      - trend
+      - computed_at
+      - explanation
+      title: ReliabilityResponse
+      description: "Response body for GET /routes/{route_id}/reliability.\n\nContract\
+        \ rules enforced by the assignment:\n  * Every field is populated by BOTH\
+        \ v1 and v2.\n  * Numeric fields come from DynamoDB via transit_core tools\
+        \ —\n    never from LLM text.\n  * The `explanation` field is the only field\
+        \ whose wording may\n    differ between versions (template in v1, LLM in v2)."
+    ValidationError:
+      properties:
+        loc:
+          items:
+            anyOf:
+            - type: string
+            - type: integer
+          type: array
+          title: Location
+        msg:
+          type: string
+          title: Message
+        type:
+          type: string
+          title: Error Type
+      type: object
+      required:
+      - loc
+      - msg
+      - type
+      title: ValidationError

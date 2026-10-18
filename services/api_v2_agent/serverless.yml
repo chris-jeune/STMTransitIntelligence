@@ -1,0 +1,58 @@
+service: transit-api-v2
+frameworkVersion: '3'
+
+provider:
+  name: aws
+  runtime: python3.11
+  region: ${env:AWS_REGION, 'ca-central-1'}
+  stage: ${env:STAGE, 'dev'}
+  environment:
+    MOCK_MODE: "false"
+    PYTHONPATH: /var/task:/var/task/vendor
+    LLM_BASE_URL: ${env:LLM_BASE_URL, 'https://openrouter.ai/api/v1'}
+    LLM_MODEL: ${env:LLM_MODEL, 'mistralai/mistral-small-3.2-24b-instruct'}
+    LLM_API_KEY: ${ssm:/transit/llm_api_key}
+    AGENT_MOCK: "false"
+    AGENT_MAX_STEPS: "4"
+    FAULT_INJECT: "false"
+    PRICE_IN_PER_M: "0.10"
+    PRICE_OUT_PER_M: "0.30"
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action:
+            - dynamodb:GetItem
+            - dynamodb:Query
+          Resource:
+            - arn:aws:dynamodb:*:*:table/RouteSummary
+            - arn:aws:dynamodb:*:*:table/Anomalies
+            - arn:aws:dynamodb:*:*:table/Alerts
+        - Effect: Allow
+          Action:
+            - ssm:GetParameter
+          Resource:
+            - arn:aws:ssm:*:*:parameter/transit/llm_api_key
+
+package:
+  patterns:
+    - 'v2_main.py'
+    - 'agent.py'
+    - 'libs/**'
+    - 'contracts/**'
+    - 'vendor/**'
+    - '!**/__pycache__/**'
+    - '!**/*.pyc'
+    - '!**/.venv/**'
+
+functions:
+  api:
+    handler: v2_main.handler
+    timeout: 29          # API Gateway hard cap; LLM calls are slow but bounded
+    memorySize: 1024     # more headroom for the openai SDK + JSON parsing
+    events:
+      - httpApi:
+          path: /routes/{route_id}/reliability
+          method: GET
+
+# NOTE — same build.sh workflow as v1. Run ./build.sh before deploy.
