@@ -155,12 +155,8 @@ StopObservation --> Baselines : hourly aggregation
 StopObservation --> RouteSummary : hourly aggregation
 StopObservation --> Anomalies : live delay vs baseline
 RawSnapshot --> Alerts : i3, normalized
-RawSnapshot --> LiveState : latest fresh position per vehicle
-+ delay from its trip update
-StopObservation --> SegmentDelays : hourly: delay change
-between adjacent stops
-RawSnapshot --> Crowding : hourly: fresh vehicle
-positions (<= 2 min old)
-RawSnapshot --> PredictionAccuracy : hourly: every prediction
-vs final prediction
+RawSnapshot --> LiveState : latest fresh position per vehicle + delay from its trip update
+StopObservation --> SegmentDelays : hourly: delay change between adjacent stops
+RawSnapshot --> Crowding : hourly: fresh vehicle positions (<= 2 min old)
+RawSnapshot --> PredictionAccuracy : hourly: every prediction vs final prediction
 @enduml
