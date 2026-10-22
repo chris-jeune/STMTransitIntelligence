@@ -1,13 +1,13 @@
-# Session: repo review, doc fixes, GTFS archive and transit_core
+# Session: repo review, doc fixes, GTFS archive, transit_core, pipeline and AWS setup
 
 | | |
 |---|---|
-| **Date** | 2026-10-16 (after commit b047d05) |
+| **Date** | 2026-10-16 to 2026-10-22 (after commit b047d05) |
 | **Team member** | Christian |
 | **Tool** | Claude Code, desktop app (Code tab), local clone on Windows 11 |
 | **Model** | `claude-opus-5-5` (see [`../models.md`](../models.md)) |
-| **AI capabilities used** | Read files in the repo, shell commands (git, gh, project `.venv` Python, pip), file edits. No web search, no STM API calls |
-| **Prompts** | [`../prompts/2026-10-16_repo-review-and-doc-fixes.md`](../prompts/2026-10-16_repo-review-and-doc-fixes.md) (P2–P41; only prompts that produced a file in the repo or brought technical content are kept) |
+| **AI capabilities used** | Read files in the repo, shell commands (git, gh, project `.venv` Python, pip), file edits. From Oct 21: a few hundred live STM requests (i3 measurement, poller runs). From Oct 22: the AWS MCP server (`aws-mcp`: AWS API calls in a sandbox, AWS documentation). No web search |
+| **Prompts** | [`../prompts/2026-10-16_repo-review-and-doc-fixes.md`](../prompts/2026-10-16_repo-review-and-doc-fixes.md) (P2–P53; only prompts that produced a file in the repo or brought technical content are kept) |
 | **Session link** | Local Claude Code session (no shareable link) |
 
 ## Goal
@@ -72,6 +72,27 @@ open `.env`. No secrets were shared.
 | P39 | i3 alerts normalized: cause from French text, stop_code and direction mapping, synthetic key, resolution when an alert disappears, change hash for the poller. | `i3.py`, `gtfs_static.load_stop_codes / load_directions` |
 | P41 | DynamoDB and S3 helpers (moto-tested) and 7-day route summaries with weekly trend. Raw batches: gzipped JSON Lines, UTC partitions. **Schema fix:** Anomalies sort key → `detected_at#stop_id` (several stops can flag in the same minute). | `dynamo.py`, `s3.py`, `metrics.route_summaries` |
 
+### Phase E: data pipeline (P47)
+
+| Prompt | What happened | Resulting decision or file |
+|---|---|---|
+| P47 | **Measurements first.** Raw batch format (gzip JSON Lines, base64 payloads) costs ~30% over plain gzip (trip updates 397 vs 300 KB/snapshot) → ~1.2 GB/day, kept: Spark reads it natively. i3 polled every minute for an hour (60 requests): 5 versions, each change exactly on the quarter hour. | Analysis D7, D9, assumptions 2–3 |
+| P47 | **Poller**: RT feeds back to back every 30 s, i3 aligned to 1 min after each quarter hour, unchanged snapshots skipped, persisted quota, 429 backoff, **hourly probe after 400** (was "one retry after midnight"; reset time unknown), **60-s batches** (was ~10 min; the 1-min streaming job needs fresh data, ~$0.70/month in PUTs). | `services/poller/stm_poller` |
+| P47 | **Static GTFS loader**: daily, versioned archive (zip, manifest, Parquet with pre-parsed times), `versions.json` index, schedule cache. | `spark/static_gtfs/static_loader.py` |
+| P47 | **Hourly finalization rule** in `transit_core`: a stop is final when it is missing from the first snapshot after its last appearance; each stop lands in exactly one hour, so hourly runs never double count and are re-runnable. | `observations.finalized_stop_observations` |
+| P47 | **Batch job**: `curate` hourly (stop observations, prediction errors, vehicle occupancy) and `aggregate` **daily** (DynamoDB writes are billed; hourly Baselines rewrites would cost ~$15/day). Spark groups rows and calls `transit_core`; a test asserts Spark output == pure `transit_core` output. | `spark/batch/batch_job.py` |
+| P47 | **Streaming job**: LiveState, robust-z anomalies, alerts (new + resolved, full refresh daily); `replay` mode runs a local lake without Spark. | `spark/streaming/streaming_job.py` |
+| P47 | **Bug found by a test**: alert keys hashed the mapped stop_ids, so unmapped stops merged distinct alerts and keys would change with each GTFS version. Keys now use i3's raw stop codes. | `i3.parse_alerts` |
+| P47 | **Live run** (local lake, ~25 min): finalized delays median +65 s (p10–p90 −41 to +390 s), only 12% exactly 0 vs 82% in a single snapshot; STM's 0–5 min predictions off by 38 s on average; speed layer 302 buses, 830 alert records. | Analysis, CLAUDE.md |
+
+### Phase F: AWS setup (P50–P53)
+
+| Prompt | What happened | Resulting decision or file |
+|---|---|---|
+| P50 | Read-only inventory through `aws-mcp`: project 008638004445, new AWS experience, Free plan ($120 credits), us-east-2; budget $10/month with alerts; Anuli's tables Alerts, RouteSummary and Anomalies (old `detected_at` key); `transit-project-ec2-role` with SSM access only; cost allocation tags not accessible ("linked account"). All services the pipeline needs are on the Free plan list. | CLAUDE.md status and open questions |
+| P51 | **Christian chose**: create everything; AWS help level High. Created and read back: S3 `stm-transit-008638004445` (public access blocked, SSE-S3, lifecycle raw 3 d / curated 35 d, tags); five missing tables, Anomalies recreated with `sk` (scan confirmed empty first), TTL on LiveState / Anomalies / Alerts, tags on all eight; inline `TransitPipelineAccess` on the EC2 role (bucket, eight tables item-level, `/transit/stm/*` parameter, logs, one metrics namespace). GTFS archive uploaded with the loader; poller run against S3. | AWS resources; `requirements-dev.txt` (`botocore[crt]` for aws login) |
+| P53 | Parameter Store SecureString vs Secrets Manager: SecureString (free, KMS-encrypted, IAM-scoped, rotation impossible for an STM key, already wired in). Caveat: the course says "secret manager"; justify in the report or ask the TA. Christian created `/transit/stm/api_key` himself; the poller's SSM path was verified. | Poller README (Git Bash path note) |
+
 ## Human verification
 
 | What | How it was verified | By |
@@ -81,6 +102,9 @@ open `.env`. No secrets were shared.
 | GTFS manifest values | SHA-256, size and `feed_info` read from the zip with Python | AI; **human check pending** |
 | `transit_core` | 72 pytest tests pass (synthetic cases with hand-computed values, the real fixtures, moto for AWS); real-data runs against the full GTFS (delays, live state, alerts) | AI; **Christian's review pending** |
 | UML data model | Edited as text; not rendered (no PlantUML jar on this machine) | **Render and review pending** |
+| Pipeline code (poller, loader, batch, streaming) | 100 pytest tests (AI-run), incl. Spark == transit_core parity; live STM runs to a local lake and to S3 | AI; **Christian's review pending (PR #2)** |
+| AWS resources | Each resource read back through the AWS API after creation (keys, TTL, tags, lifecycle, policy) | AI; SSM key created by Christian |
+| Measurements (compression, i3 change rate, live delays) | Computed by the AI from live STM data | AI; i3 needs a daytime re-check |
 
 ### New findings from the real fixtures (Phase A)
 
@@ -102,9 +126,18 @@ open `.env`. No secrets were shared.
   the same lines of `CLAUDE.md`.
 - Commit messages carry no AI trailers (Christian's instruction).
 - The ECC GateGuard hook asked the AI to state facts before shell commands and new files; no edits were lost.
+- The AI changed two of its own earlier designs: ~10-min raw batches → 60 s (streaming freshness), and one
+  retry after midnight → hourly probe after HTTP 400.
+- The AI flagged the DynamoDB write cost of Baselines; granularity is a pending decision for Christian.
+- Anuli's empty Anomalies table had the old key; recreated with Christian's approval. The first script crashed
+  right after the delete (sandbox limitation) and was re-run; nothing was lost.
+- Local Spark on Windows needed pyspark 3.5.9 (3.5.3 crashes on Python 3.13), setuptools, explicit file lists
+  instead of directory listing (no winutils) and PYTHONPATH for the Python workers.
+- The AI does not enter API keys into AWS; Christian created the SSM parameter.
 
 ## Outputs
 
 Commits: cf24f2a, 18855fb (doc fixes, ownership, CODEOWNERS), 33b19dd (GTFS manifest), d80a672 (GTFS findings,
 branch `docs/gtfs-findings`), e0a192f, 073d2a8, 42c9ff4 and this log (`transit_core`, branch
-`feat/transit-core-v0`). See [`../traceability.md`](../traceability.md) (session S2).
+`feat/transit-core-v0`, merged as PR #1), 323a03a, 6d4549c and this log (pipeline and AWS setup, branch
+`feat/pipeline`, PR #2). See [`../traceability.md`](../traceability.md) (session S2).
