@@ -2,3 +2,6 @@ gtfs-realtime-bindings
 requests
 python-dotenv
 pytest
+moto[s3,dynamodb]
+tzdata
+-e libs/transit_core

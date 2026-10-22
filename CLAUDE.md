@@ -115,8 +115,10 @@ Rejected / changed:
 ## Data contracts
 
 ### S3 layout
-- `raw/feed={trip_updates|vehicle_positions|i3}/date=YYYY-MM-DD/hour=HH/<batch>.gz` — immutable, gzipped
-  batches; **S3 lifecycle: delete after 3 days** (bronze).
+- `raw/feed={trip_updates|vehicle_positions|i3}/date=YYYY-MM-DD/hour=HH/<first>-<last>.jsonl.gz` — immutable
+  ~10-min batches; **S3 lifecycle: delete after 3 days** (bronze). Hours are **UTC** (no duplicate hour at DST).
+  Each line: `{"feed", "fetched_at", "payload_b64"}` with the unchanged response; Spark reads it with
+  `spark.read.json`. Code: `transit_core.s3`.
 - `curated/stop_observations/` — Parquet, partitioned by date; **delete after 35 days** (silver).
 - Gold = DynamoDB aggregates, kept permanently. Pattern: tiered retention with rollups (medallion).
 - `static/gtfs_version=<v>/` — routes, trips, stops, stop_times, calendar.
@@ -129,14 +131,39 @@ final_predicted_arrival, delay_s, schedule_relationship (cancelled/skipped → c
 **last prediction before the vehicle passed the stop**. Do not average all predictions.
 
 ### DynamoDB tables (keys designed from API queries)
-- **LiveState** — PK `route_id`, SK `vehicle_id`; trip_id, last_stop_id, delay_s, status, updated_at, ttl.
+Code: `transit_core.dynamo` (records ↔ items, batch put, get, query by route). Composite sort keys are stored
+in attribute `sk`; table names = `TABLE_PREFIX` env var + name. None / empty values are omitted from items.
+- **LiveState** — PK `route_id`, SK `vehicle_id`; trip_id, current_stop_id, delay_s, status, occupancy_status,
+  latitude, longitude, bearing, updated_at, ttl (updated_at + 10 min). Positions > 2 min old are dropped.
+  delay_s = delay at the first trip-update stop with stop_sequence ≥ the vehicle's current_stop_sequence
+  (the two feeds are fetched seconds apart, so the bus may be 1–2 stops behind its trip update); null for
+  vehicles without a trip update (~12% in the fixture). Fetch both feeds back to back each poll.
 - **Baselines** — PK `route_id`, SK `stop_id#weekday#hour`; on_time_pct, mean_delay_s, p50_delay_s,
-  p90_delay_s, cancel_rate, sample_count, window (e.g. last 28 days), computed_at.
-- **Anomalies** — PK `route_id`, SK `detected_at`; stop_id, observed_delay_s, baseline_delay_s, z_score, ttl.
+  p90_delay_s, mad_delay_s, cancel_rate, headway_cv, bunching_pct, excess_wait_s, sample_count, window
+  (e.g. last 28 days), computed_at. Headway fields: gaps between consecutive buses vs scheduled gaps;
+  bunched = gap < 25% of scheduled; excess wait = actual − scheduled average wait, sum(h²)/(2·sum(h)).
+- **Anomalies** — PK `route_id`, SK `detected_at#stop_id` (several stops can flag in the same minute); stop_id, observed_delay_s, baseline_delay_s, z_score, ttl.
+  z_score is **robust**: 0.6745 × (observed − p50) / max(MAD, 30 s), flagged at |z| ≥ 3.5 when the baseline has
+  sample_count ≥ 30. Median/MAD instead of mean/std because delays are skewed and have extreme outliers;
+  the MAD floor stops near-always-on-time stops from flagging tiny delays. Thresholds to tune on real history.
+- **SegmentDelays** — PK `route_id`, SK `direction_id#from_stop_id#to_stop_id#weekday#hour`; mean/p50/p90
+  delay_change_s (delay gained between adjacent stops: delay propagation), sample_count, window, computed_at.
+- **Crowding** — PK `route_id`, SK `direction_id#weekday#hour`; crowded_pct (STANDING_ROOM_ONLY or worse),
+  occupancy_pct map, sample_count, window, computed_at. From vehicle positions ≤ 2 min old.
+- **PredictionAccuracy** — PK `route_id`, SK `horizon` (minutes ahead, e.g. `05-10`); mean_abs_error_s,
+  p90_abs_error_s, bias_s of STM's predictions vs the final prediction (proxy for actual), sample_count,
+  window, computed_at.
 - **RouteSummary** — PK `route_id`; reliability_score, on_time_pct_7d, cancel_rate_7d, trend, computed_at.
-  (So `GET /routes/{id}/reliability` is one key lookup.)
+  All over the last 7 days. trend: this week's reliability vs the week before, > +2 points improving,
+  < −2 worsening, else stable; null when either week has < 100 stop visits (`metrics.route_summaries`).
+  (So `GET /routes/{id}/reliability` is one key lookup.) reliability_score = % of observed scheduled stop
+  visits served on time; late, early, skipped and cancelled visits fail. No weights; depends on the
+  on-time window; harsher than rider experience on very frequent routes (headway fields cover that).
 - **Alerts** — PK `route_short_name`, SK `alert_key` (hash of route+direction+stops+start+French text);
-  direction (normalized), stop_ids (from stop_code), cause (parsed from French), texts, start, end, status, ttl.
+  direction_id (via directions.txt), stop_ids (from stop_code), cause (parsed from French), texts, start, end, status, ttl.
+  One record per route (a few alerts name several routes). cause ∈ construction | unplanned | road_conditions |
+  special_event | null (keyword rules on accent-folded French). Resolved = missing from the next snapshot;
+  ttl = last seen + 7 days. Poller skips unchanged i3 snapshots by hashing `alerts` only (header changes every call).
 - **RequestLog** — PK `request_id`; version, endpoint, latency_ms, status_code, llm_calls, tokens_in,
   tokens_out, cost_usd, created_at, ttl. (Cost per request + correctness evidence.)
 
@@ -148,7 +175,7 @@ final_predicted_arrival, delay_s, schedule_relationship (cancelled/skipped → c
 ### On-time definition (team decision, document it)
 Proposal: between 1 min early and 5 min late. Agencies differ — flag explicitly in report.
 
-## STM data facts (verified Oct 14, 2026 — details in docs/stm-data-analysis.md)
+## STM data facts (verified Oct 14, 2026; static GTFS Oct 16 — details in docs/stm-data-analysis.md)
 - Endpoints (header `apikey`; shared client secret is unused):
   - `https://api.stm.info/pub/od/gtfs-rt/ic/v2/tripUpdates` (protobuf, ~1 MB, refresh ~10–20 s)
   - `https://api.stm.info/pub/od/gtfs-rt/ic/v2/vehiclePositions` (protobuf, ~43 KB, refresh 20 s)
@@ -158,15 +185,24 @@ Proposal: between 1 min early and 5 min late. Agencies differ — flag explicitl
   (stop until next day); HTTP 429 = API global limit (back off, retry).
 - Trip updates give absolute `arrival.time` only (**`arrival.delay` never present**), plus `start_date`,
   `stop_sequence`, `stop_id`, explicit `CANCELED` trips / `SKIPPED` stops. Passed stops drop out of the feed.
-- Delay = predicted − (local midnight of `start_date` + stop_times seconds). Keep the last prediction per
+- Delay = predicted − (noon minus 12 h of `start_date`, America/Montreal, + stop_times seconds; equals
+  local midnight except on DST days, e.g. Nov 1, 2026). Keep the last prediction per
   (trip_id, start_date, stop_sequence). Join static on (trip_id, stop_sequence).
-- Metro has no timetable (frequencies.txt) → reliability metrics are **buses only**; metro via i3.
+- Metro is timetabled in static GTFS (4 routes, 13,824 trips) but **absent from GTFS-RT** → no predictions →
+  reliability metrics are **buses only**; metro via i3.
+- Static join: `route_id` = `route_short_name` (all 210 routes); ~99.5% of realtime trip_ids are in trips.txt.
+  `directions.txt` maps (route_id, direction_id) → Est/Ouest/Nord/Sud (+ EAST/WEST/... legacy) → use it to
+  map i3's E/W/N/S to direction_id.
 - Cancellations counted only from explicit flags, never from trips missing in the feed.
 - Vehicle positions: occupancy_status on all vehicles; drop positions older than 2 min.
 - i3: cause/effect always null (cause only in French text), no alert ID, direction E/W/N/S,
   stops as stop_code, flat entity list, some English text null.
-- GTFS versions: schedule changes Jan 5, Mar 23, Jun 15, Aug 24, Oct 26 (2026); only one previous
-  version stays online → archive every version.
+- GTFS versions: schedule changes Jan 5, Mar 23, Jun 15, Aug 24, Oct 26 (2026). A zip can span two periods
+  (service_id prefix = period): `20261007130000_26N` is valid Aug 24, 2026 → Jan 3, 2027 (periods 26S + 26N).
+  Versions overlap → join against the newest version valid on the service date. Only one previous version
+  stays online (per STM) → archive every version; manifest in `spark/static_gtfs/gtfs_versions.md`.
+- Static files actually in the zip: agency, calendar, calendar_dates, directions, feed_info, route_patterns,
+  routes, shapes, stop_times, stops, translations, trips (no frequencies, no fare files).
 
 ## Draft canary criteria table (thresholds are proposals — agree as a team)
 
@@ -216,10 +252,11 @@ Every folder has a README describing its contents and owner.
 6. v2 agent (reuse v1 functions as tools).
 7. API Gateway canary + CloudWatch dashboard/alarms + load test + fault injection.
 
-## Status (Oct 14, 2026)
+## Status (Oct 16, 2026)
 - Done: STM portal account + key; all three feeds tested; full analysis in `docs/stm-data-analysis.md`;
-  repo skeleton; UML in `docs/uml/`.
-- Next: (1) archive current GTFS zip (valid until Oct 25; new timetable Oct 26);
+  repo skeleton; UML in `docs/uml/`; GTFS `20261007130000_26N` archived locally (covers through Jan 3, 2027;
+  not yet in S3).
+- Next: (1) upload archived GTFS to S3 once the bucket exists;
   (2) AWS: budget + alerts, IAM user + MFA, region, cost allocation tags, S3 bucket + lifecycle rules,
   SSM parameter for the STM key; (3) poller from laptop → S3, then Docker → EC2.
 

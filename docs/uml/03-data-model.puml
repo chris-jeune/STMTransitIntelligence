@@ -12,11 +12,15 @@ package "DynamoDB (operational store)" #F8FAFC {
     SK vehicle_id : S
     --
     trip_id : S
-    last_stop_id : S
-    delay_s : N
+    current_stop_id : S  // stop the bus is at or heading to
+    delay_s : N  // at the next predicted stop; null if no trip update
     status : S  // IN_TRANSIT, STOPPED
-    updated_at : S (ISO 8601)
-    ttl : N
+    occupancy_status : S  // e.g. MANY_SEATS_AVAILABLE, FULL
+    latitude : N
+    longitude : N
+    bearing : N
+    updated_at : S (ISO 8601)  // when the position was measured
+    ttl : N  // updated_at + 10 min
   }
   class Baselines <<table>> {
     PK route_id : S
@@ -26,37 +30,73 @@ package "DynamoDB (operational store)" #F8FAFC {
     mean_delay_s : N
     p50_delay_s : N
     p90_delay_s : N
+    mad_delay_s : N  // median absolute deviation, for the robust z-score
     cancel_rate : N
+    headway_cv : N  // std / mean of actual headways
+    bunching_pct : N  // pairs closer than 25% of scheduled gap
+    excess_wait_s : N  // actual - scheduled average wait
     sample_count : N
     window : S  // e.g. last 28 days
     computed_at : S
   }
   class Anomalies <<table>> {
     PK route_id : S
-    SK detected_at : S
+    SK detected_at#stop_id : S
     --
     stop_id : S
     observed_delay_s : N
-    baseline_delay_s : N
-    z_score : N
+    baseline_delay_s : N  // baseline median (p50)
+    z_score : N  // robust: 0.6745 x (observed - p50) / max(MAD, 30 s)
     ttl : N
+  }
+  class SegmentDelays <<table>> {
+    PK route_id : S
+    SK direction_id#from_stop_id#to_stop_id#weekday#hour : S
+    --
+    mean_delay_change_s : N  // delay gained between adjacent stops
+    p50_delay_change_s : N
+    p90_delay_change_s : N
+    sample_count : N
+    window : S
+    computed_at : S
+  }
+  class Crowding <<table>> {
+    PK route_id : S
+    SK direction_id#weekday#hour : S
+    --
+    crowded_pct : N  // STANDING_ROOM_ONLY or worse
+    occupancy_pct : M  // % per occupancy_status
+    sample_count : N
+    window : S
+    computed_at : S
+  }
+  class PredictionAccuracy <<table>> {
+    PK route_id : S
+    SK horizon : S  // minutes ahead, e.g. 05-10
+    --
+    mean_abs_error_s : N  // STM prediction vs final prediction
+    p90_abs_error_s : N
+    bias_s : N  // negative = predicted too early
+    sample_count : N
+    window : S
+    computed_at : S
   }
   class RouteSummary <<table>> {
     PK route_id : S
     --
-    reliability_score : N
+    reliability_score : N  // % of observed stop visits served on time (late, early, skipped, cancelled = fail)
     on_time_pct_7d : N
     cancel_rate_7d : N
-    trend : S  // improving, stable, worsening
+    trend : S  // improving, stable, worsening (vs previous 7 days, +/-2 pts); null if < 100 visits
     computed_at : S
   }
   class Alerts <<table>> {
     PK route_short_name : S
     SK alert_key : S  // hash(route, dir, stops, start, fr text)
     --
-    direction : S  // normalized from E/W/N/S
+    direction_id : N  // GTFS 0/1, mapped from E/W/N/S via directions.txt
     stop_ids : SS  // mapped from stop_code
-    cause : S  // parsed from French text
+    cause : S  // construction, unplanned, road_conditions, special_event (French keywords)
     header_fr : S
     description_fr : S
     description_en : S
@@ -88,29 +128,35 @@ package "S3 data lake (history)" #F8FAFC {
     payload : gzip bytes (unchanged)
   }
   class StopObservation <<curated/stop_observations (Parquet, 35 days)>> {
-    start_date  // service day from GTFS-RT
+    start_date  // service day from GTFS-RT (YYYYMMDD)
     trip_id
     route_id
+    direction_id  // 0/1, links to directions.txt and Alerts
     stop_id
     stop_sequence
-    scheduled_arrival  // start_date midnight + stop_times
-    final_predicted_arrival  // last prediction before stop drops out
-    delay_s  // predicted - scheduled
-    schedule_relationship
-    weekday
-    hour
+    scheduled_arrival  // epoch s: noon-12h of start_date (America/Montreal) + stop_times arrival
+    final_predicted_arrival  // last prediction before stop drops out; null if SKIPPED/CANCELED
+    delay_s  // predicted - scheduled; null if SKIPPED/CANCELED
+    schedule_relationship  // SCHEDULED | SKIPPED | CANCELED (cancelled trip: one row per scheduled stop)
+    gtfs_version  // static feed_version used for the join
+    weekday  // of scheduled_arrival, local time, 0 = Monday
+    hour  // of scheduled_arrival, local time
   }
   class StaticSchedule <<static/gtfs_version=…>> {
-    routes, trips, stops,
-    stop_times, calendar
+    routes, trips, stops, stop_times,
+    calendar, calendar_dates,
+    directions, feed_info
   }
 }
 
 RawSnapshot --> StopObservation : streaming / batch:\nparse + keep last prediction\nper (trip, stop)
-StaticSchedule --> StopObservation : join on trip_id,\nstop_sequence (version by date)
+StaticSchedule --> StopObservation : join on trip_id,\nstop_sequence (newest version\nvalid on the service date)
 StopObservation --> Baselines : hourly aggregation
 StopObservation --> RouteSummary : hourly aggregation
 StopObservation --> Anomalies : live delay vs baseline
 RawSnapshot --> Alerts : i3, normalized
-RawSnapshot --> LiveState : latest per vehicle
+RawSnapshot --> LiveState : latest fresh position per vehicle + delay from its trip update
+StopObservation --> SegmentDelays : hourly: delay change between adjacent stops
+RawSnapshot --> Crowding : hourly: fresh vehicle positions (<= 2 min old)
+RawSnapshot --> PredictionAccuracy : hourly: every prediction vs final prediction
 @enduml

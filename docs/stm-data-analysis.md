@@ -1,6 +1,6 @@
 # STM Data Analysis: Technical Summary and Design Decisions
 
-*Team AJC, COEN 6313, Transit Reliability Intelligence API. Analysis performed October 14, 2026.*
+*Team AJC, COEN 6313, Transit Reliability Intelligence API. Analysis performed October 14, 2026; static GTFS findings updated October 16, 2026 from feed version `20261007130000_26N`.*
 
 ## 1. Data sources
 
@@ -30,9 +30,9 @@
 
 ### 3.1 Static GTFS
 
-- **Files:** agency, calendar, calendar_dates, fare_attributes, fare_rules, feed, frequencies, routes, shapes, stop_times, stops, trips.
-- **Versioned by schedule period.** The 2026 change dates are Jan 5, Mar 23, Jun 15, Aug 24 and **Oct 26**. The current file is valid until **Oct 25, 2026**; new versions are published about 10 days ahead. Only **one previous period** stays online.
-- **Metro has no timetable.** It is defined by headways in `frequencies.txt`, so "predicted − scheduled" delay does not exist for the metro.
+- **Files** (version `20261007130000_26N`, downloaded Oct 16): agency, calendar, calendar_dates, directions, feed_info, route_patterns, routes, shapes, stop_times (326 MB unzipped), stops, translations, trips. 210 routes (206 bus, 4 metro), 231,787 trips. STM's documentation page lists a different set (fare_attributes, fare_rules, frequencies, no directions/route_patterns/translations); **the zip is the source of truth**.
+- **Versioned by schedule period.** The 2026 change dates are Jan 5, Mar 23, Jun 15, Aug 24 and **Oct 26**. A zip can cover **two periods**: version `20261007130000_26N` (`feed_info`: valid Aug 24, 2026 → Jan 3, 2027) contains period `26S` (Aug 24 → Oct 25; 48 services, 74,353 trips) and period `26N` (Oct 26 → Jan 3; 104 services, 157,434 trips). The period is the `service_id` prefix. STM's page says only **one previous period** stays online (not verified).
+- **Metro is timetabled in static GTFS but absent from GTFS-RT.** Routes 1, 2, 4, 5 have 13,824 trips in `stop_times.txt` (there is no `frequencies.txt`), but neither realtime fixture contains a single metro trip. With no predictions, "predicted − scheduled" delay still does not exist for the metro.
 - **Times can exceed 24:00:00.** They are measured from the start of the service day, not the calendar day.
 - **Joins:** realtime data links to static data by `trip_id` and `stop_sequence`. i3 refers to stops by `stop_code`, which maps to `stop_id` through `stops.txt`.
 - **Not needed:** `shapes.txt`, the fare files, and the GIS shapefile package (MTM NAD83 Zone 8, a projected system; `stops.txt` already has latitude/longitude).
@@ -53,6 +53,9 @@
 
 - **Explicit disruptions:** 77 of 1,178 trips `CANCELED` (6.5%), 974 stop updates `SKIPPED`, 21 `NO_DATA`.
 - **Passed stops are removed from the feed.** A trip's updates start at its next stop, not stop 1.
+- **Far-ahead predictions are just the schedule.** In the fixture, the predicted time equals the scheduled time for 38% of stops less than 10 min ahead, 79% at 20–30 min and 99% at 2 h+. A single snapshot therefore says little about delays; only the last prediction before a stop is passed does (D2). Measured Oct 16 with `transit_core` against the full GTFS.
+- **Join gaps:** 73 stop updates (5 trips) have a `trip_id` missing from `trips.txt`, and 124 have a `stop_sequence` that doesn't exist for their trip (likely detours). They can't get a scheduled time; `transit_core` counts them in `JoinStats` instead of dropping them silently.
+- **Cancelled trips carry no stop updates** (0 of 85), so stop-level cancellation rates require expanding each cancelled trip to its scheduled stops from `stop_times.txt`.
 - **STM extension field:** every `FeedEntity` carries a non-standard field number 9000 (string, e.g. `"301713206_siri_xml"`, i.e. `<trip_id>_siri_xml`), apparently a reference to STM's SIRI feed. Standard parsers ignore it; we don't use it. Found with `scripts/inspect_pb.py` on Oct 16, 2026.
 - **The committed fixture is a different poll from the one above:** `tests/fixtures/sample_trip_updates.pb` has 1,105 trips (85 `CANCELED`), 32,111 stop updates (914 `SKIPPED`, 22 `NO_DATA`); `sample_vehicle_positions.pb` has 438 vehicles. Same field coverage.
 
@@ -88,7 +91,7 @@ Since `arrival.delay` is never provided:
 **delay = predicted arrival − scheduled arrival**
 
 - `predicted arrival` = GTFS-RT `arrival.time` (fallback: `departure.time`).
-- `scheduled arrival` = local midnight of `start_date` (America/Montreal) + the `stop_times.txt` time in seconds.
+- `scheduled arrival` = "noon minus 12 h" of `start_date` (America/Montreal) + the `stop_times.txt` time in seconds. This is the GTFS reference time; it equals local midnight except on DST change days (Nov 1, 2026 is in our collection window), where midnight would shift every scheduled time by an hour.
 
 Using `start_date` as the service day handles times past 24:00. **The static GTFS join is a core part of the pipeline.**
 
@@ -98,16 +101,17 @@ Each poll re-predicts upcoming stops and passed stops disappear. For each (`trip
 ### D3. Join keys
 - Realtime ↔ static: **(`trip_id`, `stop_sequence`)**, not `stop_id` alone (a route can visit a stop twice).
 - i3 stops: **`stop_code` → `stops.txt` → `stop_id`**.
-- i3 routes: **`route_short_name`**. GTFS-RT `route_id` values ("90", "192") appear identical to short names; to confirm in `routes.txt`.
+- i3 routes: **`route_short_name`**. Confirmed in `routes.txt`: `route_id` equals `route_short_name` for all 210 routes.
+- Join coverage on the fixtures: 1,100 of 1,105 trip-update `trip_id`s and 436 of 438 vehicle `trip_id`s are in `trips.txt` (99.5%). Unmatched trips can't get a scheduled time and are dropped (count them).
 
 ### D4. Static GTFS is versioned, never overwritten
 - **Daily** check of the zip URL (HEAD or hash); download only on change.
 - Each version under `static/gtfs_version=<feed version>/` (original zip + Parquet).
-- Spark uses the version whose validity dates contain the service date.
-- **Immediate action:** archive the current zip; it is needed for data collected through Oct 25.
+- Versions overlap (each zip can span two periods), so Spark uses the **newest** version whose validity dates contain the service date.
+- **Done Oct 16:** version `20261007130000_26N` archived locally, recorded in [`spark/static_gtfs/gtfs_versions.md`](../spark/static_gtfs/gtfs_versions.md); it covers data through Jan 3, 2027. Upload to S3 once the bucket exists.
 
 ### D5. Scope: reliability metrics for buses only
-No metro timetable → delay, on-time % and baselines cover **buses only**. The metro is covered through i3 line status and station-access alerts.
+GTFS-RT has no metro trips (the metro does have a static timetable, but nothing to compare it with) → delay, on-time % and baselines cover **buses only**. The metro is covered through i3 line status and station-access alerts. If STM adds metro to GTFS-RT, the same pipeline would cover it.
 
 ### D6. Cancellations come only from explicit flags
 Cancellation rate uses `CANCELED` trips and `SKIPPED` stops. A scheduled trip absent from the feed is **not** counted as cancelled; it could be a gap in our own collection. Documented assumption.
@@ -152,9 +156,11 @@ The data exists only to compute the service's metrics, so each level is kept onl
 
 ### D11. i3 is normalized into an `Alerts` table
 - **Synthetic key:** hash of route + direction + stops + start time + French description; an alert missing from the next snapshot is marked resolved.
-- **Cause:** keyword rules on the French text in v1 ("travaux" → construction, "indépendante de notre volonté" → unplanned, ...).
-- **Normalization:** French primary, direction normalized, HTML stripped, `stop_code` → `stop_id`.
-- **DynamoDB `Alerts`:** PK `route_short_name`, SK alert key.
+- **Cause:** keyword rules on the accent-folded French text ("indépendante de notre volonté" → unplanned, "travaux" → construction, "conditions de la route" → road_conditions, "événement spécial" → special_event). On the Oct 14 fixture (805 records): 408 construction, 108 unplanned, 3 road conditions, 2 special events, 284 none (line-level summaries "Votre ligne", suspended shuttles, metro station-access closures).
+- **One record per route:** 2 alerts name several routes (2 and 10 shuttle routes); each route gets its own record.
+- **Mapping coverage (full GTFS):** 743 of 747 `stop_code`s and 778 of 780 directions map; misses are counted, not dropped silently.
+- **Normalization:** French primary, direction normalized to GTFS `direction_id` via `directions.txt`, HTML stripped, `stop_code` → `stop_id`.
+- **DynamoDB `Alerts`:** PK `route_short_name`, SK alert key; TTL 7 days after an alert was last seen.
 - **Uses:** v2 agent tool, explaining missing arrivals, metro status.
 
 ### D12. Free-text causes justify the v2 agent
@@ -174,7 +180,7 @@ Alert causes exist only as unstructured French text. v1 can only apply fixed key
 5. Quota reset time unknown; detected rather than assumed.
 6. The GTFS zip download likely doesn't count against the API quota (not served by `api.stm.info`); unconfirmed.
 7. i3 entities assumed to apply together (STM's flat format doesn't specify).
-8. GTFS-RT `route_id` and i3 `route_short_name` assumed to match; check `routes.txt`.
-9. i3 compass direction ↔ GTFS 0/1 mapping to be determined (likely via `trips.txt` headsigns).
+8. ~~GTFS-RT `route_id` and i3 `route_short_name` assumed to match~~ Confirmed Oct 16 (`routes.txt`, all 210 routes).
+9. ~~i3 compass direction ↔ GTFS 0/1 mapping to be determined~~ Resolved Oct 16: `directions.txt` maps (`route_id`, `direction_id`) → `direction` (Est/Ouest/Nord/Sud) and `direction_legacy` (EAST/WEST/NORTH/SOUTH); i3's E/W/N/S is the first letter of `direction_legacy`. A few routes have special values (loops, e.g. "Boucle - Secteur Longue-Pointe") to handle explicitly.
 10. Team decisions open: on-time definition (proposal: 1 min early to 5 min late), baseline window (28 days), retention (3 / 35 days).
 11. Legal: STM logo forbidden without permission; check the legal notes for attribution requirements.
