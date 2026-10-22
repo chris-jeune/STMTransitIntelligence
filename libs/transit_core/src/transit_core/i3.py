@@ -113,7 +113,8 @@ def parse_alerts(
         compass = next((e["direction_id"] for e in entities if e.get("direction_id")), None)
         legacy = _COMPASS.get(compass, compass.upper()) if compass else None
         stop_ids = set()
-        for code in (e["stop_code"] for e in entities if e.get("stop_code")):
+        codes = [e["stop_code"] for e in entities if e.get("stop_code")]
+        for code in codes:
             if code in stop_codes:
                 stop_ids.add(stop_codes[code])
             else:
@@ -127,7 +128,9 @@ def parse_alerts(
             direction_id = directions.get((route, legacy)) if legacy else None
             if legacy and direction_id is None:
                 stats.unmapped_directions += 1
-            key = alert_key(route, legacy, stop_ids, start, description_fr)
+            # keyed on i3's own stop codes, not the mapped stop_ids: the key must not depend on which
+            # GTFS version (or subset) did the mapping, or unmapped stops would merge distinct alerts
+            key = alert_key(route, legacy, codes, start, description_fr)
             if (route, key) in records:
                 stats.duplicates += 1
                 continue

@@ -1,0 +1,5 @@
+# Install transit_core first: pip install ./libs/transit_core
+requests
+boto3
+python-dotenv
+gtfs-realtime-bindings

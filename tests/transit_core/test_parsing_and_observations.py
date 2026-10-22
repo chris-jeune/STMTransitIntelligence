@@ -7,7 +7,7 @@ import pytest
 from transit_core.gtfs_rt import StopTimePrediction, TripStatus, TripUpdatesSnapshot, parse_trip_updates
 from transit_core.gtfs_static import ScheduledStop, StaticSchedule, Trip, load_schedule
 from transit_core.gtfs_time import parse_gtfs_time, service_day_reference
-from transit_core.observations import build_stop_observations
+from transit_core.observations import build_stop_observations, finalized_stop_observations
 from transit_core.schemas import CANCELED, SCHEDULED, SKIPPED
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
@@ -124,3 +124,40 @@ def test_cancelled_trip_expanded_once_final():
     # before its last scheduled stop, a cancelled trip is not final yet
     rows, stats = build_stop_observations([snap(T2, [], trips=[cancel])], schedule())
     assert rows == [] and stats.pending == 1
+
+
+# --- hourly finalization rule ----------------------------------------------------------------
+
+def test_windows_partition_observations_exactly_once():
+    t = [REF + 8 * 3600 - 120 + 30 * i for i in range(5)]
+    snaps = [snap(t[0], [pred(1, 60, t[0]), pred(2, 60, t[0]), pred(3, 60, t[0])]),
+             snap(t[1], [pred(2, 90, t[1]), pred(3, 90, t[1])]),  # stop 1 gone at t1
+             snap(t[2], [pred(3, 120, t[2])]),  # stop 2 gone at t2
+             snap(t[3], [pred(3, 150, t[3])]),
+             snap(t[4], [])]  # stop 3 gone at t4
+    windows = [(t[0], t[2]), (t[2], t[4]), (t[4], t[4] + 3600)]
+    parts = [finalized_stop_observations(snaps, schedule(), w)[0] for w in windows]
+    assert [[(r.stop_sequence, r.delay_s) for r in rows] for rows in parts] == [[(1, 60)], [(2, 90)], [(3, 150)]]
+    everything, _ = build_stop_observations(snaps, schedule())
+    key = lambda r: (r.trip_id, r.stop_sequence)
+    assert sorted((r for rows in parts for r in rows), key=key) == sorted(everything, key=key)  # no gaps, no duplicates
+    assert finalized_stop_observations(snaps, schedule(), windows[1])[0] == parts[1]  # re-run: same rows
+
+
+def test_feed_times_finalize_a_trip_missing_from_later_snapshots():
+    # Spark groups rows by trip: this trip's rows only show t0; the global list says t1 existed without it
+    t0, t1 = REF + 8 * 3600, REF + 8 * 3600 + 30
+    rows_for_trip = [snap(t0, [pred(1, 45, t0)])]
+    alone, stats = finalized_stop_observations(rows_for_trip, schedule(), (t0, t1 + 1))
+    assert alone == [] and stats.pending == 1  # no later snapshot known: not final yet
+    rows, _ = finalized_stop_observations(rows_for_trip, schedule(), (t0, t1 + 1), feed_times=[t0, t1])
+    assert [(r.stop_sequence, r.delay_s) for r in rows] == [(1, 45)]
+
+
+def test_cancelled_trip_lands_in_the_window_of_its_last_stop():
+    cancel = TripStatus("C", DAY, "13", None, CANCELED, T1)
+    snaps = [snap(T1, [], trips=[cancel]), snap(T2, [], trips=[cancel])]
+    last_stop = REF + 8 * 3600 + 300  # trip C's second stop
+    before, _ = finalized_stop_observations(snaps, schedule(), (T1, last_stop))
+    during, stats = finalized_stop_observations(snaps, schedule(), (last_stop, last_stop + 3600))
+    assert before == [] and [r.stop_sequence for r in during] == [1, 2] and stats.cancelled_rows == 2

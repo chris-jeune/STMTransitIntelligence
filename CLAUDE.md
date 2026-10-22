@@ -89,18 +89,21 @@ Rejected / changed:
 
 ## Components
 
-1. **Poller** (Python container, EC2): polls trip updates + vehicle positions every 30 s and i3 every
-   15 min (~5,860 req/day of the 10,000 quota), skips unchanged snapshots, gzips and uploads raw snapshots
-   to S3 in ~10-min batches. Does nothing else. Spark has no HTTP source, so the poller lands files that
-   Spark reads. See "STM data facts" below for endpoints, quota and error handling.
-2. **Static GTFS loader**: checks the STM GTFS zip **daily** (HEAD / hash), stores every version
-   separately under `static/gtfs_version=<v>/` (zip + Parquet), never overwrites. Needed because
-   delay = predicted − scheduled.
-3. **Spark Structured Streaming** (speed layer): watches new snapshots, 1-min trigger, checkpointed
-   (exactly-once). Parses, joins schedule, computes live delay, compares to Baselines → writes LiveState,
-   Anomalies and Alerts (normalized i3) to DynamoDB.
-4. **PySpark batch** (hourly, cron): compacts raw snapshots to curated Parquet (small-files problem), dedupes to one
-   StopObservation per (trip_id, start_date, stop_sequence), recomputes baselines and route summaries → DynamoDB.
+1. **Poller** (`services/poller/stm_poller`, Python container, EC2): polls trip updates + vehicle positions
+   every 30 s, back to back, and i3 every 15 min (~5,860 req/day of the 10,000 quota), skips unchanged
+   snapshots, writes raw batches to S3 every **60 s** (fresh enough for the 1-min streaming trigger; ~130k
+   PUTs/month ≈ $0.70). Quota counter persisted; 429 → back off 30/60/120 s; 400 → stop, probe hourly.
+   Does nothing else. Spark has no HTTP source, so the poller lands files that Spark reads.
+2. **Static GTFS loader** (`spark/static_gtfs/static_loader.py`): **daily**, hashes the STM zip, stores every
+   new version under `static/gtfs_version=<v>/` (zip + manifest + Parquet), indexes them in
+   `static/versions.json`, never overwrites. Needed because delay = predicted − scheduled.
+3. **Spark Structured Streaming** (`spark/streaming/streaming_job.py`, speed layer): file stream over raw/,
+   1-min trigger, checkpointed. foreachBatch → `SpeedLayer.process` (plain Python): LiveState, Anomalies
+   (robust z vs Baselines), Alerts (new + resolved). `replay` mode runs a local lake without Spark.
+4. **PySpark batch** (`spark/batch/batch_job.py`): `curate` **hourly** (raw → curated Parquet for the previous
+   UTC hour: stop observations finalized in that hour, prediction errors, vehicle occupancy; idempotent) and
+   `aggregate` **daily** (curated → Baselines, SegmentDelays, Crowding, PredictionAccuracy, RouteSummary in
+   DynamoDB). Spark groups rows and calls `transit_core`, so numbers equal v1/v2 (tests assert parity).
 5. **`transit_core`** shared library: GTFS parsing, schemas, S3/DynamoDB access, **metric formulas**.
    v1 calls these directly; v2's agent tools wrap the same functions → identical numbers → canary
    correctness check is meaningful.
@@ -116,12 +119,14 @@ Rejected / changed:
 
 ### S3 layout
 - `raw/feed={trip_updates|vehicle_positions|i3}/date=YYYY-MM-DD/hour=HH/<first>-<last>.jsonl.gz` — immutable
-  ~10-min batches; **S3 lifecycle: delete after 3 days** (bronze). Hours are **UTC** (no duplicate hour at DST).
+  60-s batches; **S3 lifecycle: delete after 3 days** (bronze). Hours are **UTC** (no duplicate hour at DST).
   Each line: `{"feed", "fetched_at", "payload_b64"}` with the unchanged response; Spark reads it with
-  `spark.read.json`. Code: `transit_core.s3`.
-- `curated/stop_observations/` — Parquet, partitioned by date; **delete after 35 days** (silver).
+  `spark.read.json`. Code: `transit_core.s3`. Measured: base64 costs ~30% over plain gzip (trip updates
+  397 KB vs 300 KB per snapshot) → ~1.2 GB/day, ~3.6 GB for 3 days (under S3's 5 GB free tier).
+- `curated/{stop_observations|prediction_errors|vehicle_occupancy}/date=YYYY-MM-DD/hour=HH/` — Parquet,
+  UTC hour of curation; **delete after 35 days** (silver).
 - Gold = DynamoDB aggregates, kept permanently. Pattern: tiered retention with rollups (medallion).
-- `static/gtfs_version=<v>/` — routes, trips, stops, stop_times, calendar.
+- `static/gtfs_version=<v>/` — gtfs_stm.zip, manifest.json, <table>.parquet; `static/versions.json` index.
 
 ### Curated `StopObservation` (one row per trip × stop, after dedup)
 start_date (service day from GTFS-RT), trip_id, route_id, stop_id, stop_sequence, scheduled_arrival,
@@ -252,22 +257,30 @@ Every folder has a README describing its contents and owner.
 6. v2 agent (reuse v1 functions as tools).
 7. API Gateway canary + CloudWatch dashboard/alarms + load test + fault injection.
 
-## Status (Oct 16, 2026)
+## Status (Oct 21, 2026)
 - Done: STM portal account + key; all three feeds tested; full analysis in `docs/stm-data-analysis.md`;
-  repo skeleton; UML in `docs/uml/`; GTFS `20261007130000_26N` archived locally (covers through Jan 3, 2027;
-  not yet in S3).
-- Next: (1) upload archived GTFS to S3 once the bucket exists;
-  (2) AWS: budget + alerts, IAM user + MFA, region, cost allocation tags, S3 bucket + lifecycle rules,
-  SSM parameter for the STM key; (3) poller from laptop → S3, then Docker → EC2.
+  UML in `docs/uml/`; GTFS `20261007130000_26N` archived (local lake `data/`, not yet in S3);
+  `transit_core` (PR #1); poller, static loader, batch and streaming jobs (branch `feat/pipeline`), all
+  run end to end on live STM data locally. 99 tests.
+- Next: (1) AWS (Anuli): S3 bucket + lifecycle, SSM key, IAM role, DynamoDB tables per
+  `transit_core.dynamo.TABLES`, budget alerts; (2) poller from laptop → S3, then Docker → EC2;
+  (3) decide Baselines granularity (DynamoDB write cost, see open questions); (4) cron: loader daily,
+  `curate` hourly, `aggregate` daily; streaming job as a long-running container.
 
 ## Open questions / assumptions
 - LLM provider (Bedrock vs OpenRouter) — decide before step 6.
-- Snapshot volume measured on one evening sample only; gzip ratio and silver size not yet measured.
+- Snapshot volume measured on one evening sample only; gzip ratio measured (see S3 layout); silver size not yet.
+- **DynamoDB write cost of Baselines (decision needed):** route × stop × weekday × hour could reach ~10⁵–10⁶
+  items; on-demand writes are billed per item even daily. Options: coarser buckets (day type × time-of-day
+  period), write only changed items, or provisioned capacity within the always-free 25 WCU.
+- Local Spark on Windows: pyspark 3.5.9 (3.5.3 crashes on Python 3.13), setuptools for distutils, no
+  winutils → jobs list local files themselves and `--writer pyarrow` writes curated data. EC2 (Linux) is unaffected.
 - Team size unknown in detail; course groups are 3–4.
 - EC2 single instance = single point of failure (acceptable for course; be ready to answer).
 - API Gateway → Lambda integration needs no public IP; if anything on EC2 must be reachable, use an Elastic IP.
 - Spark reading S3 needs `hadoop-aws` + matching AWS SDK jar and an IAM instance role (no keys in code).
-- i3 change rate unmeasured (plan: poll every minute for an hour, count distinct content hashes).
+- i3 change rate measured Oct 21 (one evening hour): content changes exactly on the quarter hour → poll
+  15 min, 1 min after each quarter hour (`I3_OFFSET_S`). Re-check in daytime.
 
 ## Slides
 `Transit-Reliability-Intelligence-API-Final.pptx` (D2 deck, 10 slides, pptxgenjs). Slide 6 still shows

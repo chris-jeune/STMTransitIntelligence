@@ -106,3 +106,13 @@ def test_fixture_with_subset_gtfs():
     mine = [a for a in alerts if a.route_short_name in {"13", "202", "470"}]
     assert mine and all(a.direction_id is not None for a in mine)
     assert all(a.stop_ids for a in mine if a.header_fr == "Votre arrêt")
+
+
+def test_alert_keys_do_not_depend_on_the_stop_mapping():
+    # two alerts that differ only by their stops must stay distinct even when no stop maps
+    a = alert([{"route_short_name": "10"}, {"direction_id": "S"}, {"stop_code": "51825"}], "travaux")
+    b = alert([{"route_short_name": "10"}, {"direction_id": "S"}, {"stop_code": "51860"}], "travaux")
+    mapped, _ = parse_alerts(payload(a, b), STOPS, DIRS)
+    unmapped, stats = parse_alerts(payload(a, b), {}, DIRS)
+    assert len(unmapped) == 2 and stats.duplicates == 0
+    assert {x.alert_key for x in mapped} == {x.alert_key for x in unmapped}

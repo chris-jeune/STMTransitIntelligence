@@ -201,16 +201,24 @@ class PredictionError:
     error_s: int  # predicted - final: negative = STM predicted the bus too early
 
 
-def prediction_errors(snapshots: Iterable[TripUpdatesSnapshot]) -> list[PredictionError]:
+def prediction_errors(snapshots: Iterable[TripUpdatesSnapshot],
+                      keys: Iterable[tuple[str, str, int]] | None = None) -> list[PredictionError]:
     """Error of every earlier prediction against the stop's final prediction.
 
-    Only stops that have dropped out of the newest snapshot (passed) are scored. A prediction
-    repeated with the same observed_at in several snapshots is counted once.
+    Scores only stops known to be final: by default those that have dropped out of the newest
+    snapshot; with `keys` ((trip_id, start_date, stop_sequence)), exactly those stops (the batch job
+    passes the stops its hourly window finalized). A prediction repeated with the same observed_at
+    in several snapshots is counted once.
     """
     snapshots = list(snapshots)
     final, _, newest_ts = latest_by_key(snapshots)
-    pending = {(p.trip_id, p.start_date, p.stop_sequence)
-               for s in snapshots if s.feed_timestamp == newest_ts for p in s.predictions}
+    if keys is not None:
+        wanted = set(keys)
+        final = {k: v for k, v in final.items() if k in wanted}
+        pending: set = set()
+    else:
+        pending = {(p.trip_id, p.start_date, p.stop_sequence)
+                   for s in snapshots if s.feed_timestamp == newest_ts for p in s.predictions}
     seen: set[tuple[str, str, int, int]] = set()
     out: list[PredictionError] = []
     for snap in snapshots:
