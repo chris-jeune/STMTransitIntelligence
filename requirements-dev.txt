@@ -3,6 +3,7 @@ requests
 python-dotenv
 pytest
 moto[s3,dynamodb]
+botocore[crt]  # needed by boto3 for aws login (new AWS experience) credentials
 tzdata
 # Spark jobs (need Java 11 or 17). pyspark 3.5.3 crashes on Python 3.13 on Windows, 3.5.9 works;
 # setuptools provides the distutils module pyspark 3.5 still imports.

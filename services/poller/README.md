@@ -19,7 +19,16 @@ Run locally (from the repo root, after `pip install -r requirements-dev.txt`):
 PYTHONPATH=services/poller SINK=local LOCAL_DIR=data python -m stm_poller
 ```
 
-Environment: `STM_API_KEY` (or `STM_API_KEY_PARAM`, an SSM parameter name, on EC2), `SINK` (`local` | `s3`),
+Against the project bucket from a laptop (credentials from `aws login`, profile `stm`):
+
+```
+AWS_PROFILE=stm PYTHONPATH=services/poller SINK=s3 S3_BUCKET=stm-transit-008638004445 python -m stm_poller
+```
+
+In Git Bash on Windows, prefix `MSYS_NO_PATHCONV=1` when passing `STM_API_KEY_PARAM`: Git Bash rewrites values
+starting with `/` into Windows paths, and the lookup fails with ParameterNotFound.
+
+Environment: `STM_API_KEY` (or `STM_API_KEY_PARAM=/transit/stm/api_key`, the SSM parameter, on EC2), `SINK` (`local` | `s3`),
 `LOCAL_DIR`, `S3_BUCKET`, `RT_INTERVAL_S`, `I3_INTERVAL_S`, `BATCH_SECONDS`, `DAILY_CAP` (9500),
 `STATE_PATH`, `MAX_RUNTIME_S` (development only). Dependencies: `requirements.txt` plus `libs/transit_core`.
 SIGTERM (docker stop) flushes pending batches before exiting.

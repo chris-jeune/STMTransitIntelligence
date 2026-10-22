@@ -50,7 +50,7 @@ developer would have to rebuild ingestion, storage and metrics. Source: https://
 
 | Concern | Decision | Why |
 |---|---|---|
-| Cloud | AWS (region TBD; ca-central-1 Montréal is attractive — verify service availability) | |
+| Cloud | AWS, **us-east-2** (Ohio), new AWS experience, Free plan | The project is locked to one Region (assigned from the contact address); ca-central-1 is not possible. All services we use verified there Oct 22, 2026 |
 | Pipeline compute | **One EC2 instance (~8 GB RAM), Docker** running poller, Spark streaming, Spark batch, CloudWatch agent | Spark Structured Streaming is a long-running JVM process; doesn't fit Lambda |
 | v1 / v2 compute | **Two separate AWS Lambda functions** (FastAPI + Mangum), tagged `version=v1` / `version=v2` | Cost separation by tag is required; can't split one shared EC2 by tag. Lambda free tier covers traffic; per-function CloudWatch metrics |
 | Facade / canary | **Amazon API Gateway REST API** stage canary settings | Weighted routing in an API gateway is explicitly allowed; canary is a REST API (not HTTP API) feature |
@@ -86,6 +86,14 @@ Rejected / changed:
   for 12 months. EC2 and Bedrock: paid from credits. Public IPv4: ~$0.005/h. **Stop the EC2 instance when idle.**
 - Day one: AWS Budget with alerts (e.g., 50/80/100%), activate cost allocation tags (`component`, `version`)
   in Billing (they only appear in Cost Explorer after activation), IAM user with MFA (don't use root).
+- **Our project (checked Oct 22, 2026, account 008638004445):** new AWS experience, Free plan, $120 credits,
+  plan expires Apr 18, 2027 (after D4). EC2, Lambda, API Gateway, DynamoDB, S3, SSM, CloudWatch, Budgets and
+  Bedrock are all in the Free plan service list and answer in us-east-2. Free-plan SCP blocks Spot instances,
+  capacity blocks, Glacier/Deep Archive storage classes; EMR and Kinesis need the Paid plan (we use neither).
+  EC2 free-tier-eligible types include `m7i-flex.large` (8 GiB, 2 vCPU) → our pipeline box.
+  Bedrock: Amazon Nova callable now; Anthropic models authorized but the model agreement is not yet accepted.
+  Existing budget "My Monthly Cost Budget": $10/month, alerts at 85% and 100% actual + 100% forecast
+  (plan said 50/80/100). Billing, spend limits and invoices are in AWS Settings, not the Billing console.
 
 ## Components
 
@@ -257,18 +265,37 @@ Every folder has a README describing its contents and owner.
 6. v2 agent (reuse v1 functions as tools).
 7. API Gateway canary + CloudWatch dashboard/alarms + load test + fault injection.
 
-## Status (Oct 21, 2026)
+## Status (Oct 22, 2026)
 - Done: STM portal account + key; all three feeds tested; full analysis in `docs/stm-data-analysis.md`;
-  UML in `docs/uml/`; GTFS `20261007130000_26N` archived (local lake `data/`, not yet in S3);
-  `transit_core` (PR #1); poller, static loader, batch and streaming jobs (branch `feat/pipeline`), all
-  run end to end on live STM data locally. 99 tests.
-- Next: (1) AWS (Anuli): S3 bucket + lifecycle, SSM key, IAM role, DynamoDB tables per
-  `transit_core.dynamo.TABLES`, budget alerts; (2) poller from laptop → S3, then Docker → EC2;
-  (3) decide Baselines granularity (DynamoDB write cost, see open questions); (4) cron: loader daily,
+  UML in `docs/uml/`; `transit_core` (PR #1); poller, static loader, batch and streaming jobs (branch
+  `feat/pipeline`), run end to end on live STM data locally (100 tests) and the poller against S3.
+- AWS (project 008638004445, us-east-2, Free plan), set up Oct 22:
+  - Budget "My Monthly Cost Budget" $10/month, alerts at 85% / 100% actual and 100% forecast.
+  - S3 `stm-transit-008638004445`: public access blocked, SSE-S3, lifecycle raw/ 3 d, curated/ 35 d;
+    GTFS `20261007130000_26N` archived under static/ (zip + Parquet + versions.json).
+  - DynamoDB (on-demand): LiveState, Baselines, SegmentDelays, Crowding, PredictionAccuracy, Anomalies (SK `sk`,
+    recreated), RouteSummary, Alerts; TTL on `ttl` for LiveState, Anomalies, Alerts. RequestLog not created (API side).
+  - IAM `transit-project-ec2-role` (+ instance profile): inline `TransitPipelineAccess` = S3 on the bucket,
+    item-level DynamoDB on the 8 tables (no create/delete), `ssm:GetParameter` on `/transit/stm/*`, logs to
+    `/transit/*`, metrics in namespace `TransitPipeline`.
+  - Tags `Project=TransitReliabilityAPI`, `Component=pipeline`. **Cost allocation tags can't be listed or
+    activated from this project ("linked account")** → v1/v2 cost split may need CloudWatch per-function
+    metrics + RequestLog tokens.
+  - Local access: `AWS_PROFILE=stm` (aws login); boto3 needs `botocore[crt]` for it.
+  - SSM SecureString `/transit/stm/api_key` (aws/ssm key, Standard tier); the poller reads it via
+    `STM_API_KEY_PARAM` (verified Oct 22).
+- Next: (1) poller running continuously (Docker → EC2 with Anuli; laptop → S3 works meanwhile);
+  (2) tell Anuli: Anomalies recreated with SK `sk`, TTL enabled, `TransitPipelineAccess` on her EC2 role;
+  (3) decide Baselines granularity (DynamoDB write cost, see open questions); (4) cron on EC2: loader daily,
   `curate` hourly, `aggregate` daily; streaming job as a long-running container.
 
 ## Open questions / assumptions
 - LLM provider (Bedrock vs OpenRouter) — decide before step 6.
+- **Cost allocation tags unavailable (decision needed):** `ListCostAllocationTags` fails with "Linked account
+  doesn't have access to cost allocation tags" — the project is a member of an AWS-managed organization, and
+  tag activation is not among the Billing features listed for the new experience. So `version=v1/v2` tags
+  can be applied but won't split costs in Cost Explorer or budget filters. Unverified whether "activate
+  advanced AWS features" unlocks them. The course requires separable v1/v2 costs → need another route.
 - Snapshot volume measured on one evening sample only; gzip ratio measured (see S3 layout); silver size not yet.
 - **DynamoDB write cost of Baselines (decision needed):** route × stop × weekday × hour could reach ~10⁵–10⁶
   items; on-demand writes are billed per item even daily. Options: coarser buckets (day type × time-of-day
