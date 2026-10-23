@@ -1,0 +1,14 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    { "Sid": "S3DataLake", "Effect": "Allow",
+      "Action": ["s3:GetObject","s3:PutObject","s3:ListBucket","s3:DeleteObject"],
+      "Resource": ["arn:aws:s3:::stm-*","arn:aws:s3:::stm-*/*"] },
+    { "Sid": "DynamoWrite", "Effect": "Allow",
+      "Action": ["dynamodb:PutItem","dynamodb:BatchWriteItem","dynamodb:UpdateItem","dynamodb:GetItem","dynamodb:Query","dynamodb:DescribeTable"],
+      "Resource": "arn:aws:dynamodb:us-east-2:008638004445:table/*" },
+    { "Sid": "ReadSecrets", "Effect": "Allow",
+      "Action": ["ssm:GetParameter","ssm:GetParameters"],
+      "Resource": "arn:aws:ssm:us-east-2:008638004445:parameter/stm/*" }
+  ]
+}
