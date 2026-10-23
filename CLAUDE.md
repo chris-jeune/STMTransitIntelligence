@@ -50,7 +50,7 @@ developer would have to rebuild ingestion, storage and metrics. Source: https://
 
 | Concern | Decision | Why |
 |---|---|---|
-| Cloud | AWS (region TBD; ca-central-1 Montréal is attractive — verify service availability) | |
+| Cloud | AWS, **us-east-2** (Ohio), new AWS experience, Free plan | The project is locked to one Region (assigned from the contact address); ca-central-1 is not possible. All services we use verified there Oct 22, 2026 |
 | Pipeline compute | **One EC2 instance (~8 GB RAM), Docker** running poller, Spark streaming, Spark batch, CloudWatch agent | Spark Structured Streaming is a long-running JVM process; doesn't fit Lambda |
 | v1 / v2 compute | **Two separate AWS Lambda functions** (FastAPI + Mangum), tagged `version=v1` / `version=v2` | Cost separation by tag is required; can't split one shared EC2 by tag. Lambda free tier covers traffic; per-function CloudWatch metrics |
 | Facade / canary | **Amazon API Gateway REST API** stage canary settings | Weighted routing in an API gateway is explicitly allowed; canary is a REST API (not HTTP API) feature |
@@ -86,21 +86,32 @@ Rejected / changed:
   for 12 months. EC2 and Bedrock: paid from credits. Public IPv4: ~$0.005/h. **Stop the EC2 instance when idle.**
 - Day one: AWS Budget with alerts (e.g., 50/80/100%), activate cost allocation tags (`component`, `version`)
   in Billing (they only appear in Cost Explorer after activation), IAM user with MFA (don't use root).
+- **Our project (checked Oct 22, 2026, account 008638004445):** new AWS experience, Free plan, $120 credits,
+  plan expires Apr 18, 2027 (after D4). EC2, Lambda, API Gateway, DynamoDB, S3, SSM, CloudWatch, Budgets and
+  Bedrock are all in the Free plan service list and answer in us-east-2. Free-plan SCP blocks Spot instances,
+  capacity blocks, Glacier/Deep Archive storage classes; EMR and Kinesis need the Paid plan (we use neither).
+  EC2 free-tier-eligible types include `m7i-flex.large` (8 GiB, 2 vCPU) → our pipeline box.
+  Bedrock: Amazon Nova callable now; Anthropic models authorized but the model agreement is not yet accepted.
+  Existing budget "My Monthly Cost Budget": $10/month, alerts at 85% and 100% actual + 100% forecast
+  (plan said 50/80/100). Billing, spend limits and invoices are in AWS Settings, not the Billing console.
 
 ## Components
 
-1. **Poller** (Python container, EC2): polls trip updates + vehicle positions every 30 s and i3 every
-   15 min (~5,860 req/day of the 10,000 quota), skips unchanged snapshots, gzips and uploads raw snapshots
-   to S3 in ~10-min batches. Does nothing else. Spark has no HTTP source, so the poller lands files that
-   Spark reads. See "STM data facts" below for endpoints, quota and error handling.
-2. **Static GTFS loader**: checks the STM GTFS zip **daily** (HEAD / hash), stores every version
-   separately under `static/gtfs_version=<v>/` (zip + Parquet), never overwrites. Needed because
-   delay = predicted − scheduled.
-3. **Spark Structured Streaming** (speed layer): watches new snapshots, 1-min trigger, checkpointed
-   (exactly-once). Parses, joins schedule, computes live delay, compares to Baselines → writes LiveState,
-   Anomalies and Alerts (normalized i3) to DynamoDB.
-4. **PySpark batch** (hourly, cron): compacts raw snapshots to curated Parquet (small-files problem), dedupes to one
-   StopObservation per (trip_id, start_date, stop_sequence), recomputes baselines and route summaries → DynamoDB.
+1. **Poller** (`services/poller/stm_poller`, Python container, EC2): polls trip updates + vehicle positions
+   every 30 s, back to back, and i3 every 15 min (~5,860 req/day of the 10,000 quota), skips unchanged
+   snapshots, writes raw batches to S3 every **60 s** (fresh enough for the 1-min streaming trigger; ~130k
+   PUTs/month ≈ $0.70). Quota counter persisted; 429 → back off 30/60/120 s; 400 → stop, probe hourly.
+   Does nothing else. Spark has no HTTP source, so the poller lands files that Spark reads.
+2. **Static GTFS loader** (`spark/static_gtfs/static_loader.py`): **daily**, hashes the STM zip, stores every
+   new version under `static/gtfs_version=<v>/` (zip + manifest + Parquet), indexes them in
+   `static/versions.json`, never overwrites. Needed because delay = predicted − scheduled.
+3. **Spark Structured Streaming** (`spark/streaming/streaming_job.py`, speed layer): file stream over raw/,
+   1-min trigger, checkpointed. foreachBatch → `SpeedLayer.process` (plain Python): LiveState, Anomalies
+   (robust z vs Baselines), Alerts (new + resolved). `replay` mode runs a local lake without Spark.
+4. **PySpark batch** (`spark/batch/batch_job.py`): `curate` **hourly** (raw → curated Parquet for the previous
+   UTC hour: stop observations finalized in that hour, prediction errors, vehicle occupancy; idempotent) and
+   `aggregate` **daily** (curated → Baselines, SegmentDelays, Crowding, PredictionAccuracy, RouteSummary in
+   DynamoDB). Spark groups rows and calls `transit_core`, so numbers equal v1/v2 (tests assert parity).
 5. **`transit_core`** shared library: GTFS parsing, schemas, S3/DynamoDB access, **metric formulas**.
    v1 calls these directly; v2's agent tools wrap the same functions → identical numbers → canary
    correctness check is meaningful.
@@ -115,11 +126,15 @@ Rejected / changed:
 ## Data contracts
 
 ### S3 layout
-- `raw/feed={trip_updates|vehicle_positions|i3}/date=YYYY-MM-DD/hour=HH/<batch>.gz` — immutable, gzipped
-  batches; **S3 lifecycle: delete after 3 days** (bronze).
-- `curated/stop_observations/` — Parquet, partitioned by date; **delete after 35 days** (silver).
+- `raw/feed={trip_updates|vehicle_positions|i3}/date=YYYY-MM-DD/hour=HH/<first>-<last>.jsonl.gz` — immutable
+  60-s batches; **S3 lifecycle: delete after 3 days** (bronze). Hours are **UTC** (no duplicate hour at DST).
+  Each line: `{"feed", "fetched_at", "payload_b64"}` with the unchanged response; Spark reads it with
+  `spark.read.json`. Code: `transit_core.s3`. Measured: base64 costs ~30% over plain gzip (trip updates
+  397 KB vs 300 KB per snapshot) → ~1.2 GB/day, ~3.6 GB for 3 days (under S3's 5 GB free tier).
+- `curated/{stop_observations|prediction_errors|vehicle_occupancy}/date=YYYY-MM-DD/hour=HH/` — Parquet,
+  UTC hour of curation; **delete after 35 days** (silver).
 - Gold = DynamoDB aggregates, kept permanently. Pattern: tiered retention with rollups (medallion).
-- `static/gtfs_version=<v>/` — routes, trips, stops, stop_times, calendar.
+- `static/gtfs_version=<v>/` — gtfs_stm.zip, manifest.json, <table>.parquet; `static/versions.json` index.
 
 ### Curated `StopObservation` (one row per trip × stop, after dedup)
 start_date (service day from GTFS-RT), trip_id, route_id, stop_id, stop_sequence, scheduled_arrival,
@@ -129,14 +144,39 @@ final_predicted_arrival, delay_s, schedule_relationship (cancelled/skipped → c
 **last prediction before the vehicle passed the stop**. Do not average all predictions.
 
 ### DynamoDB tables (keys designed from API queries)
-- **LiveState** — PK `route_id`, SK `vehicle_id`; trip_id, last_stop_id, delay_s, status, updated_at, ttl.
+Code: `transit_core.dynamo` (records ↔ items, batch put, get, query by route). Composite sort keys are stored
+in attribute `sk`; table names = `TABLE_PREFIX` env var + name. None / empty values are omitted from items.
+- **LiveState** — PK `route_id`, SK `vehicle_id`; trip_id, current_stop_id, delay_s, status, occupancy_status,
+  latitude, longitude, bearing, updated_at, ttl (updated_at + 10 min). Positions > 2 min old are dropped.
+  delay_s = delay at the first trip-update stop with stop_sequence ≥ the vehicle's current_stop_sequence
+  (the two feeds are fetched seconds apart, so the bus may be 1–2 stops behind its trip update); null for
+  vehicles without a trip update (~12% in the fixture). Fetch both feeds back to back each poll.
 - **Baselines** — PK `route_id`, SK `stop_id#weekday#hour`; on_time_pct, mean_delay_s, p50_delay_s,
-  p90_delay_s, cancel_rate, sample_count, window (e.g. last 28 days), computed_at.
-- **Anomalies** — PK `route_id`, SK `detected_at`; stop_id, observed_delay_s, baseline_delay_s, z_score, ttl.
+  p90_delay_s, mad_delay_s, cancel_rate, headway_cv, bunching_pct, excess_wait_s, sample_count, window
+  (e.g. last 28 days), computed_at. Headway fields: gaps between consecutive buses vs scheduled gaps;
+  bunched = gap < 25% of scheduled; excess wait = actual − scheduled average wait, sum(h²)/(2·sum(h)).
+- **Anomalies** — PK `route_id`, SK `detected_at#stop_id` (several stops can flag in the same minute); stop_id, observed_delay_s, baseline_delay_s, z_score, ttl.
+  z_score is **robust**: 0.6745 × (observed − p50) / max(MAD, 30 s), flagged at |z| ≥ 3.5 when the baseline has
+  sample_count ≥ 30. Median/MAD instead of mean/std because delays are skewed and have extreme outliers;
+  the MAD floor stops near-always-on-time stops from flagging tiny delays. Thresholds to tune on real history.
+- **SegmentDelays** — PK `route_id`, SK `direction_id#from_stop_id#to_stop_id#weekday#hour`; mean/p50/p90
+  delay_change_s (delay gained between adjacent stops: delay propagation), sample_count, window, computed_at.
+- **Crowding** — PK `route_id`, SK `direction_id#weekday#hour`; crowded_pct (STANDING_ROOM_ONLY or worse),
+  occupancy_pct map, sample_count, window, computed_at. From vehicle positions ≤ 2 min old.
+- **PredictionAccuracy** — PK `route_id`, SK `horizon` (minutes ahead, e.g. `05-10`); mean_abs_error_s,
+  p90_abs_error_s, bias_s of STM's predictions vs the final prediction (proxy for actual), sample_count,
+  window, computed_at.
 - **RouteSummary** — PK `route_id`; reliability_score, on_time_pct_7d, cancel_rate_7d, trend, computed_at.
-  (So `GET /routes/{id}/reliability` is one key lookup.)
+  All over the last 7 days. trend: this week's reliability vs the week before, > +2 points improving,
+  < −2 worsening, else stable; null when either week has < 100 stop visits (`metrics.route_summaries`).
+  (So `GET /routes/{id}/reliability` is one key lookup.) reliability_score = % of observed scheduled stop
+  visits served on time; late, early, skipped and cancelled visits fail. No weights; depends on the
+  on-time window; harsher than rider experience on very frequent routes (headway fields cover that).
 - **Alerts** — PK `route_short_name`, SK `alert_key` (hash of route+direction+stops+start+French text);
-  direction (normalized), stop_ids (from stop_code), cause (parsed from French), texts, start, end, status, ttl.
+  direction_id (via directions.txt), stop_ids (from stop_code), cause (parsed from French), texts, start, end, status, ttl.
+  One record per route (a few alerts name several routes). cause ∈ construction | unplanned | road_conditions |
+  special_event | null (keyword rules on accent-folded French). Resolved = missing from the next snapshot;
+  ttl = last seen + 7 days. Poller skips unchanged i3 snapshots by hashing `alerts` only (header changes every call).
 - **RequestLog** — PK `request_id`; version, endpoint, latency_ms, status_code, llm_calls, tokens_in,
   tokens_out, cost_usd, created_at, ttl. (Cost per request + correctness evidence.)
 
@@ -148,7 +188,7 @@ final_predicted_arrival, delay_s, schedule_relationship (cancelled/skipped → c
 ### On-time definition (team decision, document it)
 Proposal: between 1 min early and 5 min late. Agencies differ — flag explicitly in report.
 
-## STM data facts (verified Oct 14, 2026 — details in docs/stm-data-analysis.md)
+## STM data facts (verified Oct 14, 2026; static GTFS Oct 16 — details in docs/stm-data-analysis.md)
 - Endpoints (header `apikey`; shared client secret is unused):
   - `https://api.stm.info/pub/od/gtfs-rt/ic/v2/tripUpdates` (protobuf, ~1 MB, refresh ~10–20 s)
   - `https://api.stm.info/pub/od/gtfs-rt/ic/v2/vehiclePositions` (protobuf, ~43 KB, refresh 20 s)
@@ -158,15 +198,24 @@ Proposal: between 1 min early and 5 min late. Agencies differ — flag explicitl
   (stop until next day); HTTP 429 = API global limit (back off, retry).
 - Trip updates give absolute `arrival.time` only (**`arrival.delay` never present**), plus `start_date`,
   `stop_sequence`, `stop_id`, explicit `CANCELED` trips / `SKIPPED` stops. Passed stops drop out of the feed.
-- Delay = predicted − (local midnight of `start_date` + stop_times seconds). Keep the last prediction per
+- Delay = predicted − (noon minus 12 h of `start_date`, America/Montreal, + stop_times seconds; equals
+  local midnight except on DST days, e.g. Nov 1, 2026). Keep the last prediction per
   (trip_id, start_date, stop_sequence). Join static on (trip_id, stop_sequence).
-- Metro has no timetable (frequencies.txt) → reliability metrics are **buses only**; metro via i3.
+- Metro is timetabled in static GTFS (4 routes, 13,824 trips) but **absent from GTFS-RT** → no predictions →
+  reliability metrics are **buses only**; metro via i3.
+- Static join: `route_id` = `route_short_name` (all 210 routes); ~99.5% of realtime trip_ids are in trips.txt.
+  `directions.txt` maps (route_id, direction_id) → Est/Ouest/Nord/Sud (+ EAST/WEST/... legacy) → use it to
+  map i3's E/W/N/S to direction_id.
 - Cancellations counted only from explicit flags, never from trips missing in the feed.
 - Vehicle positions: occupancy_status on all vehicles; drop positions older than 2 min.
 - i3: cause/effect always null (cause only in French text), no alert ID, direction E/W/N/S,
   stops as stop_code, flat entity list, some English text null.
-- GTFS versions: schedule changes Jan 5, Mar 23, Jun 15, Aug 24, Oct 26 (2026); only one previous
-  version stays online → archive every version.
+- GTFS versions: schedule changes Jan 5, Mar 23, Jun 15, Aug 24, Oct 26 (2026). A zip can span two periods
+  (service_id prefix = period): `20261007130000_26N` is valid Aug 24, 2026 → Jan 3, 2027 (periods 26S + 26N).
+  Versions overlap → join against the newest version valid on the service date. Only one previous version
+  stays online (per STM) → archive every version; manifest in `spark/static_gtfs/gtfs_versions.md`.
+- Static files actually in the zip: agency, calendar, calendar_dates, directions, feed_info, route_patterns,
+  routes, shapes, stop_times, stops, translations, trips (no frequencies, no fare files).
 
 ## Draft canary criteria table (thresholds are proposals — agree as a team)
 
@@ -216,21 +265,49 @@ Every folder has a README describing its contents and owner.
 6. v2 agent (reuse v1 functions as tools).
 7. API Gateway canary + CloudWatch dashboard/alarms + load test + fault injection.
 
-## Status (Oct 14, 2026)
+## Status (Oct 22, 2026)
 - Done: STM portal account + key; all three feeds tested; full analysis in `docs/stm-data-analysis.md`;
-  repo skeleton; UML in `docs/uml/`.
-- Next: (1) archive current GTFS zip (valid until Oct 25; new timetable Oct 26);
-  (2) AWS: budget + alerts, IAM user + MFA, region, cost allocation tags, S3 bucket + lifecycle rules,
-  SSM parameter for the STM key; (3) poller from laptop → S3, then Docker → EC2.
+  UML in `docs/uml/`; `transit_core` (PR #1); poller, static loader, batch and streaming jobs (branch
+  `feat/pipeline`), run end to end on live STM data locally (100 tests) and the poller against S3.
+- AWS (project 008638004445, us-east-2, Free plan), set up Oct 22:
+  - Budget "My Monthly Cost Budget" $10/month, alerts at 85% / 100% actual and 100% forecast.
+  - S3 `stm-transit-008638004445`: public access blocked, SSE-S3, lifecycle raw/ 3 d, curated/ 35 d;
+    GTFS `20261007130000_26N` archived under static/ (zip + Parquet + versions.json).
+  - DynamoDB (on-demand): LiveState, Baselines, SegmentDelays, Crowding, PredictionAccuracy, Anomalies (SK `sk`,
+    recreated), RouteSummary, Alerts; TTL on `ttl` for LiveState, Anomalies, Alerts. RequestLog not created (API side).
+  - IAM `transit-project-ec2-role` (+ instance profile): inline `TransitPipelineAccess` = S3 on the bucket,
+    item-level DynamoDB on the 8 tables (no create/delete), `ssm:GetParameter` on `/transit/stm/*`, logs to
+    `/transit/*`, metrics in namespace `TransitPipeline`.
+  - Tags `Project=TransitReliabilityAPI`, `Component=pipeline`. **Cost allocation tags can't be listed or
+    activated from this project ("linked account")** → v1/v2 cost split may need CloudWatch per-function
+    metrics + RequestLog tokens.
+  - Local access: `AWS_PROFILE=stm` (aws login); boto3 needs `botocore[crt]` for it.
+  - SSM SecureString `/transit/stm/api_key` (aws/ssm key, Standard tier); the poller reads it via
+    `STM_API_KEY_PARAM` (verified Oct 22).
+- Next: (1) poller running continuously (Docker → EC2 with Anuli; laptop → S3 works meanwhile);
+  (2) tell Anuli: Anomalies recreated with SK `sk`, TTL enabled, `TransitPipelineAccess` on her EC2 role;
+  (3) decide Baselines granularity (DynamoDB write cost, see open questions); (4) cron on EC2: loader daily,
+  `curate` hourly, `aggregate` daily; streaming job as a long-running container.
 
 ## Open questions / assumptions
 - LLM provider (Bedrock vs OpenRouter) — decide before step 6.
-- Snapshot volume measured on one evening sample only; gzip ratio and silver size not yet measured.
+- **Cost allocation tags unavailable (decision needed):** `ListCostAllocationTags` fails with "Linked account
+  doesn't have access to cost allocation tags" — the project is a member of an AWS-managed organization, and
+  tag activation is not among the Billing features listed for the new experience. So `version=v1/v2` tags
+  can be applied but won't split costs in Cost Explorer or budget filters. Unverified whether "activate
+  advanced AWS features" unlocks them. The course requires separable v1/v2 costs → need another route.
+- Snapshot volume measured on one evening sample only; gzip ratio measured (see S3 layout); silver size not yet.
+- **DynamoDB write cost of Baselines (decision needed):** route × stop × weekday × hour could reach ~10⁵–10⁶
+  items; on-demand writes are billed per item even daily. Options: coarser buckets (day type × time-of-day
+  period), write only changed items, or provisioned capacity within the always-free 25 WCU.
+- Local Spark on Windows: pyspark 3.5.9 (3.5.3 crashes on Python 3.13), setuptools for distutils, no
+  winutils → jobs list local files themselves and `--writer pyarrow` writes curated data. EC2 (Linux) is unaffected.
 - Team size unknown in detail; course groups are 3–4.
 - EC2 single instance = single point of failure (acceptable for course; be ready to answer).
 - API Gateway → Lambda integration needs no public IP; if anything on EC2 must be reachable, use an Elastic IP.
 - Spark reading S3 needs `hadoop-aws` + matching AWS SDK jar and an IAM instance role (no keys in code).
-- i3 change rate unmeasured (plan: poll every minute for an hour, count distinct content hashes).
+- i3 change rate measured Oct 21 (one evening hour): content changes exactly on the quarter hour → poll
+  15 min, 1 min after each quarter hour (`I3_OFFSET_S`). Re-check in daytime.
 
 ## Slides
 `Transit-Reliability-Intelligence-API-Final.pptx` (D2 deck, 10 slides, pptxgenjs). Slide 6 still shows

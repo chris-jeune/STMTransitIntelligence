@@ -1,4 +1,27 @@
 # batch (batch layer) — Owner: Christian
 
-Hourly PySpark job. Dedupes raw snapshots to one StopObservation per (trip_id, start_date, stop_sequence)
-(last prediction before the stop drops out), writes curated Parquet, recomputes Baselines and RouteSummary.
+`batch_job.py`, PySpark. Two stages:
+
+- **`curate`, hourly** (previous UTC hour): raw → `curated/<dataset>/date=YYYY-MM-DD/hour=HH/` (Parquet,
+  35-day lifecycle), overwriting the hour so re-runs give the same result.
+  - `stop_observations`: stops that became final during the hour (`transit_core.observations.
+    finalized_stop_observations`: a stop is final when it is missing from the first snapshot after its last
+    appearance; each stop lands in exactly one hour, so hours never double count). Cancelled trips are
+    expanded to their scheduled stops.
+  - `prediction_errors`: STM's earlier predictions for those stops vs their final prediction (reads trip
+    updates from 70 min before the hour).
+  - `vehicle_occupancy`: fresh vehicle positions (≤ 2 min old).
+- **`aggregate`, daily**: curated → DynamoDB `Baselines`, `SegmentDelays`, `Crowding`, `PredictionAccuracy`
+  (28 days) and `RouteSummary` (14 days). Daily because every DynamoDB write is billed and Baselines is large.
+
+Spark only distributes work: rows are grouped by trip (or aggregate key) and handed to `transit_core`, so the
+numbers equal v1's and v2's. Tests assert Spark output == pure `transit_core` output.
+
+```
+python spark/batch/batch_job.py curate --lake data [--hour 2026-10-22T03] [--writer pyarrow]
+python spark/batch/batch_job.py aggregate --lake data --dry-run
+```
+
+`--lake s3a://<bucket>` on EC2 (needs `hadoop-aws` and an instance role). Requires Java 11 or 17 and
+pyspark 3.5.9. On Windows, Spark can't list or write local directories without Hadoop's `winutils`: the job
+lists local files itself, and `--writer pyarrow` writes curated data without Spark.

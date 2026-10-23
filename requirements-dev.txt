@@ -1,15 +1,24 @@
 gtfs-realtime-bindings
 requests
 python-dotenv
-pytest
-# New additions
+moto[s3,dynamodb]
+botocore[crt]  # needed by boto3 for aws login (new AWS experience) credentials
+tzdata
+# Spark jobs (need Java 11 or 17). pyspark 3.5.3 crashes on Python 3.13 on Windows, 3.5.9 works;
+# setuptools provides the distutils module pyspark 3.5 still imports.
+pyspark==3.5.9
+pandas
+pyarrow
+setuptools
+-e libs/transit_core
+
 # Web framework
 fastapi==0.115.0
 mangum==0.18.0
 pydantic==2.13.0
 
-# AWS SDK
-boto3==1.35.36
+# AWS SDK (>= 1.40 for aws login credentials)
+boto3>=1.40
 
 # v2 — LLM agent
 openai>=1.50.0

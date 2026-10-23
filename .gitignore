@@ -8,9 +8,12 @@
 venv/
 __pycache__/
 *.pyc
+*.egg-info/
 .pytest_cache/
 
 # Generated
+data/
+poller_state.json
 *.pb.txt
 spark-warehouse/
 checkpoints/

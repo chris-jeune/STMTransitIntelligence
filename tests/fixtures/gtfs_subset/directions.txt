@@ -1,0 +1,7 @@
+route_direction_id,route_id,direction_id,direction,direction_legacy
+13_0,13,0,Sud,SOUTH
+13_1,13,1,Nord,NORTH
+202_0,202,0,Est,EAST
+202_1,202,1,Ouest,WEST
+470_0,470,0,Est,EAST
+470_1,470,1,Ouest,WEST
