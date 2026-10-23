@@ -124,6 +124,10 @@ def test_prediction_errors_against_final_prediction():
     a = accuracy_summary(errors)
     assert (a.sample_count, a.mean_abs_error_s, a.bias_s) == (2, 75, 45)
     assert accuracy_summary([]) is None
+    # with explicit keys, exactly those stops are scored (stop 2 included although still pending)
+    keyed = prediction_errors(snaps, keys=[("A", "20261014", 2)])
+    assert [(e.horizon, e.error_s) for e in keyed] == [("20-30", 699)]  # made 20 min ahead, 699 s off
+    assert sorted(e.error_s for e in prediction_errors(snaps, keys=[("A", "20261014", 1)])) == [-30, 120]
 
 
 # --- live state -------------------------------------------------------------------------------

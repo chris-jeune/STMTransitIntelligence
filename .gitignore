@@ -12,6 +12,8 @@ __pycache__/
 .pytest_cache/
 
 # Generated
+data/
+poller_state.json
 *.pb.txt
 spark-warehouse/
 checkpoints/
