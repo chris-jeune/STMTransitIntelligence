@@ -1,20 +1,15 @@
 """
-v2 — the LLM agent loop.
+v2 — the LLM agent loop (local llama-cpp-python backend).
 
-The agent is given three tools (route_reliability, anomalies, alerts) and
-asked to gather the data needed to answer a reliability question. It
-loops until the LLM returns a final answer (no tool calls) or we hit
-max_steps.
+Qwen3-0.6B does not reliably emit OpenAI-format tool calls through
+llama-cpp-python, so we skip tool calling and call tools directly. The
+LLM writes only the explanation.
 
-Contract guarantees enforced here:
-  * Numbers in the API response come from tool_results, never from LLM text.
-  * The LLM writes only `explanation`, and it is instructed not to state
-    numbers (so it can't contradict the fields).
-  * Per-request telemetry (llm_calls, tokens_in, tokens_out, cost_usd) is
-    logged to CloudWatch via logger.info(json.dumps(...)) — NOT returned
-    in the response, otherwise clients could tell v2 from v1.
+Contract guarantees:
+  * Numbers come from tool_results, never from LLM text.
+  * Telemetry logged to CloudWatch, NOT returned in the response.
 
-Set AGENT_MOCK=true to bypass the LLM entirely (local testing without a key).
+Set AGENT_MOCK=true to bypass the LLM entirely (local testing without a model).
 """
 
 import json
@@ -27,83 +22,41 @@ from libs.transit_core import route_reliability, anomalies, alerts
 _log = logging.getLogger("api_v2.agent")
 _log.setLevel(logging.INFO)
 
-
 # ─── configuration ─────────────────────────────────────────────────────
-LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://openrouter.ai/api/v1")
-LLM_MODEL    = os.getenv("LLM_MODEL",    "mistralai/mistral-small-3.2-24b-instruct")
-AGENT_MOCK   = os.getenv("AGENT_MOCK", "false").strip().lower() in ("1", "true", "yes", "on")
-MAX_STEPS    = int(os.getenv("AGENT_MAX_STEPS", "4"))
-
-# Pricing per 1M tokens. Override via env for a different model.
-PRICE_IN_PER_M  = float(os.getenv("PRICE_IN_PER_M",  "0.10"))
-PRICE_OUT_PER_M = float(os.getenv("PRICE_OUT_PER_M", "0.30"))
-
-
-# ─── tool registry ─────────────────────────────────────────────────────
-TOOL_DEFS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "route_reliability",
-            "description": "Get reliability metrics (score, on-time %, cancel rate, trend) for a route.",
-            "parameters": {
-                "type": "object",
-                "properties": {"route_id": {"type": "string"}},
-                "required": ["route_id"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "anomalies",
-            "description": "Get recent anomalies (delays far from baseline) for a route.",
-            "parameters": {
-                "type": "object",
-                "properties": {"route_id": {"type": "string"}},
-                "required": ["route_id"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "alerts",
-            "description": "Get active service alerts affecting a route.",
-            "parameters": {
-                "type": "object",
-                "properties": {"route_id": {"type": "string"}},
-                "required": ["route_id"],
-            },
-        },
-    },
-]
-
-TOOL_FNS = {
-    "route_reliability": route_reliability,
-    "anomalies": anomalies,
-    "alerts": alerts,
-}
-
+MODEL_PATH = os.getenv("MODEL_PATH", "/var/task/model.gguf")
+AGENT_MOCK = os.getenv("AGENT_MOCK", "false").strip().lower() in ("1", "true", "yes", "on")
+N_CTX      = int(os.getenv("MODEL_N_CTX", "2048"))
+N_THREADS  = int(os.getenv("MODEL_N_THREADS", "4"))
 
 # ─── system prompt ─────────────────────────────────────────────────────
 SYSTEM_PROMPT = (
-    "You are a transit reliability assistant. Use the provided tools to "
-    "gather real data about a route, then write a concise 2-3 sentence "
-    "explanation for a commuter.\n\n"
+    "You are a transit reliability assistant. Write a concise 2-3 sentence "
+    "explanation for a commuter based on the data provided.\n\n"
     "Rules:\n"
-    "- ALWAYS call route_reliability first; it is the primary data source.\n"
-    "- Call anomalies and alerts if the reliability data suggests they are relevant.\n"
-    "- Do NOT state specific numbers in your explanation. Refer to metrics "
-    "qualitatively (e.g., 'on-time performance is strong', 'delays have been "
-    "getting worse'). The API caller will attach the numeric values separately.\n"
+    "- Do NOT state specific numbers. Refer to metrics qualitatively.\n"
     "- Keep the explanation under 3 sentences.\n"
 )
+
+# ─── lazy-loaded model singleton ──────────────────────────────────────
+_LLM = None
+
+def _get_llm():
+    """Load the model once per warm Lambda container."""
+    global _LLM
+    if _LLM is None:
+        from llama_cpp import Llama  # lazy import
+        _LLM = Llama(
+            model_path=MODEL_PATH,
+            n_ctx=N_CTX,
+            n_threads=N_THREADS,
+            chat_format="qwen",
+            verbose=False,
+        )
+    return _LLM
 
 
 # ─── mock path ─────────────────────────────────────────────────────────
 def _run_mock(route_id: str) -> dict[str, Any]:
-    """Bypass the LLM. Useful for local tests without an API key."""
     tool_results = {
         "route_reliability": route_reliability(route_id),
         "anomalies": anomalies(route_id),
@@ -128,99 +81,76 @@ def _run_mock(route_id: str) -> dict[str, Any]:
     }
 
 
-# ─── the real agent ────────────────────────────────────────────────────
+# ─── real agent (llama-cpp-python, no tool calling) ───────────────────
 def _run_real(route_id: str) -> dict[str, Any]:
-    from openai import OpenAI  # imported lazily so mock mode needs no key
+    llm = _get_llm()
 
-    client = OpenAI(base_url=LLM_BASE_URL, api_key=os.environ["LLM_API_KEY"])
+    # Call tools directly — no tool calling through the LLM.
+    tool_results: dict[str, dict[str, Any]] = {
+        "route_reliability": route_reliability(route_id),
+        "anomalies": anomalies(route_id),
+        "alerts": alerts(route_id),
+    }
 
-    messages: list[dict[str, Any]] = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": f"Explain the reliability of route {route_id}."},
-    ]
-    tool_results: dict[str, dict[str, Any]] = {}
-    llm_calls = tokens_in = tokens_out = 0
-    explanation: str | None = None
+    metrics = tool_results["route_reliability"]
+    if "error" in metrics:
+        return {
+            "explanation": f"No data available for route {route_id}.",
+            "tool_results": tool_results,
+            "llm_calls": 0,
+            "tokens_in": 0,
+            "tokens_out": 0,
+            "cost_usd": 0.0,
+            "mocked": False,
+        }
 
-    for step in range(MAX_STEPS):
-        resp = client.chat.completions.create(
-            model=LLM_MODEL,
-            messages=messages,
-            tools=TOOL_DEFS,
-            tool_choice="auto",
-        )
-        llm_calls += 1
-        tokens_in += resp.usage.prompt_tokens
-        tokens_out += resp.usage.completion_tokens
-        msg = resp.choices[0].message
+    user_prompt = (
+        f"Route {route_id} reliability data:\n"
+        f"- Trend: {metrics['trend']}\n"
+        f"- On-time performance: {metrics['on_time_pct_7d']:.1f}%\n"
+        f"- Cancellation rate: {metrics['cancel_rate_7d']:.1f}%\n"
+        f"- Active alerts: {len(tool_results['alerts'].get('alerts', []))}\n"
+        f"- Recent anomalies: {len(tool_results['anomalies'].get('anomalies', []))}\n\n"
+        "Write a 2-3 sentence explanation for a commuter. Do not state numbers."
+    )
 
-        if not msg.tool_calls:
-            explanation = msg.content or ""
-            break
+    resp = llm.create_chat_completion(
+        messages=[
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": user_prompt},
+        ],
+        max_tokens=128,
+        temperature=0.1,
+    )
 
-        # Append the assistant turn (with its tool calls) to the history.
-        messages.append(msg)
+    usage = resp.get("usage", {})
+    tokens_in = usage.get("prompt_tokens", 0)
+    tokens_out = usage.get("completion_tokens", 0)
+    explanation = resp["choices"][0]["message"].get("content") or ""
 
-        for tc in msg.tool_calls:
-            fn = TOOL_FNS.get(tc.function.name)
-            if fn is None:
-                result = {"error": f"unknown tool: {tc.function.name}"}
-            else:
-                try:
-                    args = json.loads(tc.function.arguments or "{}")
-                    result = fn(**args)
-                except Exception as e:  # noqa: BLE001
-                    result = {"error": f"tool failed: {e}"}
-            tool_results[tc.function.name] = result
-            messages.append({
-                "role": "tool",
-                "tool_call_id": tc.id,
-                "content": json.dumps(result),
-            })
-    else:
-        # Max steps exhausted without a final answer.
-        explanation = (
-            "The assistant was unable to produce a final answer within "
-            "the allotted steps."
-        )
-
-    # Guarantee a metrics block even if the LLM skipped route_reliability.
-    if "route_reliability" not in tool_results:
-        tool_results["route_reliability"] = route_reliability(route_id)
-
-    cost_usd = (tokens_in / 1e6) * PRICE_IN_PER_M + (tokens_out / 1e6) * PRICE_OUT_PER_M
-
-    # Per-request telemetry → CloudWatch (stdout/stderr captured by Lambda).
     _log.info(json.dumps({
         "event": "llm_agent_complete",
         "route_id": route_id,
-        "llm_calls": llm_calls,
+        "llm_calls": 1,
         "tokens_in": tokens_in,
         "tokens_out": tokens_out,
-        "cost_usd": round(cost_usd, 8),
-        "model": LLM_MODEL,
+        "cost_usd": 0.0,
+        "model": "qwen3-0.6b-q4_k_m",
     }))
 
     return {
-        "explanation": explanation or "",
+        "explanation": explanation,
         "tool_results": tool_results,
-        "llm_calls": llm_calls,
+        "llm_calls": 1,
         "tokens_in": tokens_in,
         "tokens_out": tokens_out,
-        "cost_usd": round(cost_usd, 8),
+        "cost_usd": 0.0,
         "mocked": False,
     }
 
 
 # ─── public entry point ────────────────────────────────────────────────
 def run_agent(route_id: str) -> dict[str, Any]:
-    """
-    Run the v2 agent. Returns a dict with:
-        explanation   : str (LLM-written, number-free)
-        tool_results  : dict of tool_name -> tool response (source of truth for numbers)
-        llm_calls, tokens_in, tokens_out, cost_usd : telemetry (for logs only)
-        mocked        : bool
-    """
     if AGENT_MOCK:
         return _run_mock(route_id)
     return _run_real(route_id)

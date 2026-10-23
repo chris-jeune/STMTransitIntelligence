@@ -16,13 +16,12 @@ from . import config, mock_data
 _log = logging.getLogger("transit_core.db")
 
 
-# ─── boto3 is only imported when we actually need it ───────────────────
 if not config.MOCK_MODE:
     try:
         import boto3
         from boto3.dynamodb.conditions import Attr
         from botocore.exceptions import ClientError
-    except ImportError as e:  # pragma: no cover
+    except ImportError as e:
         raise ImportError(
             "boto3 is required when MOCK_MODE=false. "
             "Install it with `pip install boto3`, or set MOCK_MODE=true."
@@ -31,11 +30,10 @@ if not config.MOCK_MODE:
     _dynamodb = boto3.resource("dynamodb")
 else:
     _dynamodb = None
-    Attr = None  # type: ignore[assignment]
-    ClientError = Exception  # type: ignore[assignment,misc]
+    Attr = None
+    ClientError = Exception
 
 
-# ─── table name resolution (env-overridable for tests) ────────────────
 def _table_name(logical: str) -> str:
     return os.getenv(f"TABLE_{logical.upper()}", logical)
 
@@ -46,7 +44,6 @@ def _get_table(logical: str):
     return _dynamodb.Table(_table_name(logical))
 
 
-# ─── public read functions ────────────────────────────────────────────
 def fetch_route_summary(route_id: str) -> Optional[dict[str, Any]]:
     """Get a single RouteSummary item by route_id. Returns None if missing."""
     if config.MOCK_MODE:
@@ -71,16 +68,21 @@ def fetch_recent_anomalies(route_id: str, hours: int = 24) -> list[dict[str, Any
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
     try:
         resp = _get_table("Anomalies").query(
-            KeyConditionExpression="route_id = :r AND detected_at > :c",
-            ExpressionAttributeValues={":r": route_id, ":c": cutoff},
+            KeyConditionExpression="route_id = :r",
+            ExpressionAttributeValues={":r": route_id},
             ScanIndexForward=False,
-            Limit=10,
+            Limit=20,
         )
     except ClientError as e:
         _log.error("Anomalies query failed for %s: %s", route_id, e)
         return []
 
-    return resp.get("Items", [])
+    items = resp.get("Items", [])
+    filtered = [
+        i for i in items
+        if not i.get("detected_at") or str(i["detected_at"]) > cutoff
+    ]
+    return filtered[:10]
 
 
 def fetch_active_alerts(route_id: str) -> list[dict[str, Any]]:
@@ -95,16 +97,19 @@ def fetch_active_alerts(route_id: str) -> list[dict[str, Any]]:
     if config.MOCK_MODE:
         return mock_data.get_alerts(route_id)
 
-    route_short_name = route_id  # TODO: join via StaticSchedule if they differ
+    route_short_name = route_id
 
     try:
         resp = _get_table("Alerts").query(
             KeyConditionExpression="route_short_name = :r",
-            FilterExpression=Attr("status").eq("active"),
             ExpressionAttributeValues={":r": route_short_name},
         )
     except ClientError as e:
         _log.error("Alerts query failed for %s: %s", route_id, e)
         return []
 
-    return resp.get("Items", [])
+    items = resp.get("Items", [])
+    return [
+        i for i in items
+        if str(i.get("status", "active")).lower() == "active"
+    ]

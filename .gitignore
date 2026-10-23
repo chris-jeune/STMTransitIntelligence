@@ -42,3 +42,6 @@ __pycache__/
 # Local working docs (not part of the deliverable)
 /Update.md
 /Bot.txt
+
+services/api_v2_agent/*.gguf
+*.gguf

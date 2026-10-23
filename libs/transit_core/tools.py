@@ -21,12 +21,15 @@ def route_reliability(route_id: str) -> dict[str, Any]:
     if summary is None:
         return {"error": f"No RouteSummary for route_id={route_id}"}
 
+    raw_score = float(summary["reliability_score"])
+    score = raw_score / 100.0 if raw_score > 1.0 else raw_score
+
     return {
         "route_id": summary["route_id"],
-        "reliability_score": float(summary["reliability_score"]),
+        "reliability_score": score,
         "on_time_pct_7d": float(summary["on_time_pct_7d"]),
         "cancel_rate_7d": float(summary["cancel_rate_7d"]),
-        "trend": summary["trend"],
+        "trend": summary.get("trend", "stable"),
         "computed_at": summary["computed_at"],
     }
 
@@ -37,11 +40,11 @@ def anomalies(route_id: str, hours: int = 24) -> dict[str, Any]:
     return {
         "anomalies": [
             {
-                "detected_at": a["detected_at"],
-                "stop_id": a["stop_id"],
-                "observed_delay_s": float(a["observed_delay_s"]),
-                "baseline_delay_s": float(a["baseline_delay_s"]),
-                "z_score": float(a["z_score"]),
+                "detected_at": a.get("detected_at", ""),
+                "stop_id": a.get("stop_id", ""),
+                "observed_delay_s": float(a.get("observed_delay_s", 0)),
+                "baseline_delay_s": float(a.get("baseline_delay_s", 0)),
+                "z_score": float(a.get("z_score", 0)),
             }
             for a in items
         ]
@@ -54,15 +57,15 @@ def alerts(route_id: str) -> dict[str, Any]:
     return {
         "alerts": [
             {
-                "alert_key": a["alert_key"],
-                "cause": a["cause"],
-                "header_fr": a["header_fr"],
+                "alert_key": a.get("alert_key", ""),
+                "cause": a.get("cause", ""),
+                "header_fr": a.get("header_fr", ""),
                 "header_en": a.get("header_en"),
                 "description_fr": a.get("description_fr"),
                 "description_en": a.get("description_en"),
-                "start": int(a["start"]),
-                "end": int(a["end"]),
-                "status": a["status"],
+                "start": int(a.get("start", 0)),
+                "end": int(a.get("end", 0)),
+                "status": a.get("status", "active"),
             }
             for a in items
         ]
