@@ -57,7 +57,7 @@ developer would have to rebuild ingestion, storage and metrics. Source: https://
 | Big Data | **PySpark**, local mode on EC2 (no EMR/Glue) | Same code would run on EMR later |
 | Processing pattern | **Lambda architecture** (the pattern, not AWS Lambda): speed layer = Spark Structured Streaming, 1-min micro-batches; batch layer = hourly PySpark job | Live metrics stale within a minute; baselines barely change per poll and anomaly detection needs a stable baseline |
 | Operational store | **DynamoDB** (on-demand) | Key lookups for the API |
-| History | **S3 data lake** (raw/curated/static) with tiered retention (raw 3 d, curated 35 d) | Bulk scans by Spark; DynamoDB scans are slow and charged per item; millions of writes/day otherwise. (Alternative: EC2 EBS disk — fewer services but history tied to one instance) |
+| History | **S3 data lake** (raw/curated/static) with tiered retention (raw 2 d, curated 63 d) | Bulk scans by Spark; DynamoDB scans are slow and charged per item; millions of writes/day otherwise. (Alternative: EC2 EBS disk — fewer services but history tied to one instance) |
 | LLM for v2 | **Undecided: Amazon Bedrock or OpenRouter** | See notes below |
 | Secrets | SSM Parameter Store (STM key, LLM key) | |
 | Monitoring | CloudWatch (dashboard + alarms) | |
@@ -110,7 +110,7 @@ Rejected / changed:
    (robust z vs Baselines), Alerts (new + resolved). `replay` mode runs a local lake without Spark.
 4. **PySpark batch** (`spark/batch/batch_job.py`): `curate` **hourly** (raw → curated Parquet for the previous
    UTC hour: stop observations finalized in that hour, prediction errors, vehicle occupancy; idempotent) and
-   `aggregate` **daily** (curated → Baselines, SegmentDelays, Crowding, PredictionAccuracy, RouteSummary in
+   `aggregate` **weekly** (curated → Baselines, SegmentDelays, Crowding, PredictionAccuracy, RouteSummary in
    DynamoDB). Spark groups rows and calls `transit_core`, so numbers equal v1/v2 (tests assert parity).
 5. **`transit_core`** shared library: GTFS parsing, schemas, S3/DynamoDB access, **metric formulas**.
    v1 calls these directly; v2's agent tools wrap the same functions → identical numbers → canary
@@ -127,12 +127,13 @@ Rejected / changed:
 
 ### S3 layout
 - `raw/feed={trip_updates|vehicle_positions|i3}/date=YYYY-MM-DD/hour=HH/<first>-<last>.jsonl.gz` — immutable
-  60-s batches; **S3 lifecycle: delete after 3 days** (bronze). Hours are **UTC** (no duplicate hour at DST).
+  60-s batches; **S3 lifecycle: delete after 2 days** (bronze). Hours are **UTC** (no duplicate hour at DST).
   Each line: `{"feed", "fetched_at", "payload_b64"}` with the unchanged response; Spark reads it with
   `spark.read.json`. Code: `transit_core.s3`. Measured: base64 costs ~30% over plain gzip (trip updates
-  397 KB vs 300 KB per snapshot) → ~1.2 GB/day, ~3.6 GB for 3 days (under S3's 5 GB free tier).
+  397 KB vs 300 KB per snapshot) → ~1.2 GB/day, ~2.4 GB for 2 days (with curated, under S3's 5 GB free tier).
 - `curated/{stop_observations|prediction_errors|vehicle_occupancy}/date=YYYY-MM-DD/hour=HH/` — Parquet,
-  UTC hour of curation; **delete after 35 days** (silver).
+  UTC hour of curation; **delete after 63 days** (silver): the 56-day baseline window + a week for the weekly
+  aggregate. ~0.7 MB/hour measured at night → roughly 1–2 GB.
 - Gold = DynamoDB aggregates, kept permanently. Pattern: tiered retention with rollups (medallion).
 - `static/gtfs_version=<v>/` — gtfs_stm.zip, manifest.json, <table>.parquet; `static/versions.json` index.
 
@@ -153,11 +154,17 @@ in attribute `sk`; table names = `TABLE_PREFIX` env var + name. None / empty val
   vehicles without a trip update (~12% in the fixture). Fetch both feeds back to back each poll.
 - **Baselines** — PK `route_id`, SK `stop_id#weekday#hour`; on_time_pct, mean_delay_s, p50_delay_s,
   p90_delay_s, mad_delay_s, cancel_rate, headway_cv, bunching_pct, excess_wait_s, sample_count, window
-  (e.g. last 28 days), computed_at. Headway fields: gaps between consecutive buses vs scheduled gaps;
+  (last 56 days, `--window-days`), computed_at. Headway fields: gaps between consecutive buses vs scheduled gaps;
   bunched = gap < 25% of scheduled; excess wait = actual − scheduled average wait, sum(h²)/(2·sum(h)).
-- **Anomalies** — PK `route_id`, SK `detected_at#stop_id` (several stops can flag in the same minute); stop_id, observed_delay_s, baseline_delay_s, z_score, ttl.
-  z_score is **robust**: 0.6745 × (observed − p50) / max(MAD, 30 s), flagged at |z| ≥ 3.5 when the baseline has
-  sample_count ≥ 30. Median/MAD instead of mean/std because delays are skewed and have extreme outliers;
+  Granularity stays weekday × hour (~1.2–1.7 M cells at full history), **rewritten weekly** (~$1/run on-demand).
+  Each row also stores its **anomaly reference** (anomaly_p50_s, anomaly_mad_s, anomaly_sample_count,
+  anomaly_scope): the cell itself if it has ≥ 30 samples, else the same hour pooled over the day type
+  (weekday / saturday / sunday), else the day type's period (night 0–6, am_peak 6–9, midday 9–15,
+  pm_peak 15–19, evening 19–24). From the timetable: with 28 days, 36% of cells use their own stats, 43%
+  the hour pool, 20% the period pool, 0.3% none; with 56 days 88% / 8% / 4% / 0.1%.
+- **Anomalies** — PK `route_id`, SK `detected_at#stop_id` (several stops can flag in the same minute); stop_id, observed_delay_s, baseline_delay_s, z_score, ttl, baseline_scope.
+  z_score is **robust**: 0.6745 × (observed − p50) / max(MAD, 30 s) against the Baselines row's anomaly reference
+  (`metrics.anomaly_reference`), flagged at |z| ≥ 3.5; no check when no level reaches 30 samples. Median/MAD instead of mean/std because delays are skewed and have extreme outliers;
   the MAD floor stops near-always-on-time stops from flagging tiny delays. Thresholds to tune on real history.
 - **SegmentDelays** — PK `route_id`, SK `direction_id#from_stop_id#to_stop_id#weekday#hour`; mean/p50/p90
   delay_change_s (delay gained between adjacent stops: delay propagation), sample_count, window, computed_at.
@@ -271,7 +278,7 @@ Every folder has a README describing its contents and owner.
   `feat/pipeline`), run end to end on live STM data locally (100 tests) and the poller against S3.
 - AWS (project 008638004445, us-east-2, Free plan), set up Oct 22:
   - Budget "My Monthly Cost Budget" $10/month, alerts at 85% / 100% actual and 100% forecast.
-  - S3 `stm-transit-008638004445`: public access blocked, SSE-S3, lifecycle raw/ 3 d, curated/ 35 d;
+  - S3 `stm-transit-008638004445`: public access blocked, SSE-S3, lifecycle raw/ 2 d, curated/ 63 d (changed Oct 23 from 3 d / 35 d for the 56-day window);
     GTFS `20261007130000_26N` archived under static/ (zip + Parquet + versions.json).
   - DynamoDB (on-demand): LiveState, Baselines, SegmentDelays, Crowding, PredictionAccuracy, Anomalies (SK `sk`,
     recreated), RouteSummary, Alerts; TTL on `ttl` for LiveState, Anomalies, Alerts. RequestLog not created (API side).
@@ -286,8 +293,8 @@ Every folder has a README describing its contents and owner.
     `STM_API_KEY_PARAM` (verified Oct 22).
 - Next: (1) poller running continuously (Docker → EC2 with Anuli; laptop → S3 works meanwhile);
   (2) tell Anuli: Anomalies recreated with SK `sk`, TTL enabled, `TransitPipelineAccess` on her EC2 role;
-  (3) decide Baselines granularity (DynamoDB write cost, see open questions); (4) cron on EC2: loader daily,
-  `curate` hourly, `aggregate` daily; streaming job as a long-running container.
+  (3) cron on EC2: loader daily, `curate` hourly, `aggregate` weekly; streaming job as a
+  long-running container.
 
 ## Open questions / assumptions
 - LLM provider (Bedrock vs OpenRouter) — decide before step 6.
@@ -297,9 +304,9 @@ Every folder has a README describing its contents and owner.
   can be applied but won't split costs in Cost Explorer or budget filters. Unverified whether "activate
   advanced AWS features" unlocks them. The course requires separable v1/v2 costs → need another route.
 - Snapshot volume measured on one evening sample only; gzip ratio measured (see S3 layout); silver size not yet.
-- **DynamoDB write cost of Baselines (decision needed):** route × stop × weekday × hour could reach ~10⁵–10⁶
-  items; on-demand writes are billed per item even daily. Options: coarser buckets (day type × time-of-day
-  period), write only changed items, or provisioned capacity within the always-free 25 WCU.
+- **Baselines granularity (decided Oct 23):** keep weekday × hour, rewrite weekly (~$1/run on-demand, ~$4/month
+  at full history; SegmentDelays similar), anomalies via the pooled fallback (see Baselines). A free-tier
+  variant (day type × period, provisioned 25/25) is in `git stash` ("free-tier plan, Oct 22"), not applied.
 - Local Spark on Windows: pyspark 3.5.9 (3.5.3 crashes on Python 3.13), setuptools for distutils, no
   winutils → jobs list local files themselves and `--writer pyarrow` writes curated data. EC2 (Linux) is unaffected.
 - Team size unknown in detail; course groups are 3–4.

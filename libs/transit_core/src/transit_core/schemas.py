@@ -65,8 +65,14 @@ class Baseline:
     bunching_pct: float | None  # % of bus pairs closer than 25% of their scheduled gap
     excess_wait_s: float | None  # actual minus scheduled average wait (frequent routes)
     sample_count: int
-    window: str  # e.g. "last 28 days"
+    window: str  # e.g. "last 56 days"
     computed_at: str  # ISO 8601
+    # What a live delay at this cell is judged against (metrics.anomaly_reference): the cell itself when
+    # it has >= 30 samples, else the same hour pooled over the day type, else the day type's period.
+    anomaly_p50_s: float | None = None
+    anomaly_mad_s: float | None = None
+    anomaly_sample_count: int | None = None
+    anomaly_scope: str | None = None  # cell | day_type_hour | day_type_period; None: too few samples
 
     @property
     def sort_key(self) -> str:
@@ -137,9 +143,10 @@ class Anomaly:
     detected_at: str  # SK, ISO 8601
     stop_id: str
     observed_delay_s: int
-    baseline_delay_s: float  # baseline median (p50)
+    baseline_delay_s: float  # median the delay was judged against
     z_score: float  # robust z-score, see metrics.anomaly_z_score
     ttl: int
+    baseline_scope: str | None = None  # cell | day_type_hour | day_type_period (see Baseline.anomaly_scope)
 
     @property
     def sort_key(self) -> str:

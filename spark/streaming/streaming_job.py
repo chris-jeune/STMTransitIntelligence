@@ -31,7 +31,7 @@ from transit_core.gtfs_rt import parse_trip_updates, parse_vehicle_positions  # 
 from transit_core.gtfs_time import MONTREAL, local_weekday_hour  # noqa: E402
 from transit_core.i3 import parse_alerts, resolve_alerts  # noqa: E402
 from transit_core.live_state import build_live_state  # noqa: E402
-from transit_core.metrics import ANOMALY_Z, anomaly_z_score  # noqa: E402
+from transit_core.metrics import ANOMALY_Z, anomaly_reference, robust_z_score  # noqa: E402
 from transit_core.s3 import RawSnapshot, decode_batch  # noqa: E402
 from transit_core.schemas import Alert, Anomaly, Baseline  # noqa: E402
 
@@ -111,11 +111,15 @@ class SpeedLayer:
                 continue
             weekday, hour = local_weekday_hour(int(now))
             b = self.baseline(r.route_id, r.current_stop_id, weekday, hour, now)
-            z = anomaly_z_score(r.delay_s, b) if b is not None else None
-            if z is not None and abs(z) >= ANOMALY_Z:
+            ref = anomaly_reference(b) if b is not None else None
+            if ref is None:
+                continue
+            median, mad, scope = ref
+            z = robust_z_score(r.delay_s, median, mad)
+            if abs(z) >= ANOMALY_Z:
                 minute = int(now) - int(now) % 60
                 anomalies.append(Anomaly(r.route_id, _iso(minute), r.current_stop_id, r.delay_s,
-                                         b.p50_delay_s, round(z, 2), minute + ANOMALY_TTL_S))
+                                         median, round(z, 2), minute + ANOMALY_TTL_S, scope))
         self._put("Anomalies", anomalies)
         counts.anomalies = len(anomalies)
 

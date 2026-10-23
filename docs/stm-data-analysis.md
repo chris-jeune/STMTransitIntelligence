@@ -140,8 +140,8 @@ The data exists only to compute the service's metrics, so each level is kept onl
 
 | Layer | Content | Volume | Retention | Mechanism |
 |---|---|---|---|---|
-| **Bronze** `raw/` | Gzipped JSON Lines with base64 payloads, 60-s batches; unchanged snapshots skipped | ~1.2 GB/day stored (measured: trip updates 397 KB/snapshot, 2.5x smaller than raw; plain gzip would be 3.3x) | **3 days** | S3 Lifecycle |
-| **Silver** `curated/stop_observations/` | One row per trip × stop (Parquet) | Tens of MB/day (estimate) | **35 days** | S3 Lifecycle |
+| **Bronze** `raw/` | Gzipped JSON Lines with base64 payloads, 60-s batches; unchanged snapshots skipped | ~1.2 GB/day stored (measured: trip updates 397 KB/snapshot, 2.5x smaller than raw; plain gzip would be 3.3x) | **2 days** | S3 Lifecycle |
+| **Silver** `curated/stop_observations/` | One row per trip × stop (Parquet) | ~0.7 MB/hour measured at night (all three curated datasets) | **63 days** (56-day baseline window + a week) | S3 Lifecycle |
 | **Gold** DynamoDB `Baselines`, `RouteSummary` (+ optional daily partial aggregates) | Metrics served by the API | Small | Permanent | — |
 | Live DynamoDB `LiveState`, `Anomalies`, `Alerts`, `RequestLog` | Current state | Small | Short / until resolved | DynamoDB TTL |
 
@@ -182,5 +182,5 @@ Alert causes exist only as unstructured French text. v1 can only apply fixed key
 7. i3 entities assumed to apply together (STM's flat format doesn't specify).
 8. ~~GTFS-RT `route_id` and i3 `route_short_name` assumed to match~~ Confirmed Oct 16 (`routes.txt`, all 210 routes).
 9. ~~i3 compass direction ↔ GTFS 0/1 mapping to be determined~~ Resolved Oct 16: `directions.txt` maps (`route_id`, `direction_id`) → `direction` (Est/Ouest/Nord/Sud) and `direction_legacy` (EAST/WEST/NORTH/SOUTH); i3's E/W/N/S is the first letter of `direction_legacy`. A few routes have special values (loops, e.g. "Boucle - Secteur Longue-Pointe") to handle explicitly.
-10. Team decisions open: on-time definition (proposal: 1 min early to 5 min late), baseline window (28 days), retention (3 / 35 days).
+10. Team decisions open: on-time definition (proposal: 1 min early to 5 min late), baseline window (56 days, decided Oct 23), retention (raw 2 / curated 63 days).
 11. Legal: STM logo forbidden without permission; check the legal notes for attribution requirements.

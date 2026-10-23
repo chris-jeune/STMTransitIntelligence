@@ -184,3 +184,47 @@ def test_hours_without_data_are_empty(spark, tmp_path):
     dfs = bj.curate(spark, str(tmp_path), 1_800_000_000, store=sl.LocalStore(tmp_path))
     assert all(df.count() == 0 for df in dfs.values())
     assert bj.previous_hour(1_800_003_700) == 1_800_000_000
+
+
+def test_anomaly_fallback_levels(spark, tmp_path):
+    """One curated lake where cells hit each fallback level; values must equal pure transit_core."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from transit_core.metrics import median_absolute_deviation, percentile
+    from transit_core.schemas import StopObservation
+
+    rows, t = [], 1_800_000_000
+    def add(stop, weekday, hour, n, delay0):
+        for i in range(n):
+            d = delay0 + 7 * i
+            rows.append(StopObservation("20261014", f"{stop}-{weekday}-{hour}-{i}", "13", 0, stop, 1, t, t + d, d,
+                                        "SCHEDULED", "v", weekday, hour))
+    add("own", 2, 17, 35, 0)  # 35 samples in the cell itself
+    for wd in range(5):
+        add("pool_hour", wd, 17, 8, 30 * wd)  # 8 per weekday cell, 40 over weekdays at 17:00
+    for h in (19, 20, 21, 22, 23):
+        add("pool_period", 2, h, 7, 10 * h)  # 7 per cell and per weekday-hour pool, 35 over weekday evening
+    add("thin", 6, 3, 3, 0)  # 3 samples at every level
+    path = tmp_path / "curated" / "stop_observations" / "date=2026-10-14" / "hour=00"
+    path.mkdir(parents=True)
+    pq.write_table(pa.Table.from_pylist([{f: getattr(o, f) for f in bj.OBS_FIELDS}
+                                         for o in rows], schema=pa.schema(
+        [(f.name, bj._ARROW[type(f.dataType)]) for f in bj.OBS_SCHEMA])), path / "part-0.parquet")
+
+    got = {(b.stop_id, b.weekday, b.hour): b for b in bj.aggregate(spark, str(tmp_path), t + 1)["Baselines"][0].collect()}
+    own = got[("own", 2, 17)]
+    assert (own.anomaly_scope, own.anomaly_sample_count, own.anomaly_p50_s) == ("cell", 35, own.p50_delay_s)
+
+    hour_cell = got[("pool_hour", 2, 17)]
+    pooled = [o.delay_s for o in rows if o.stop_id == "pool_hour"]
+    assert (hour_cell.sample_count, hour_cell.anomaly_scope, hour_cell.anomaly_sample_count) == (8, "day_type_hour", 40)
+    assert hour_cell.anomaly_p50_s == pytest.approx(percentile(pooled, 50))
+    assert hour_cell.anomaly_mad_s == pytest.approx(median_absolute_deviation(pooled))
+
+    period_cell = got[("pool_period", 2, 21)]
+    evening = [o.delay_s for o in rows if o.stop_id == "pool_period"]
+    assert (period_cell.anomaly_scope, period_cell.anomaly_sample_count) == ("day_type_period", 35)
+    assert period_cell.anomaly_p50_s == pytest.approx(percentile(evening, 50))
+
+    thin = got[("thin", 6, 3)]
+    assert thin.anomaly_scope is None and thin.anomaly_p50_s is None

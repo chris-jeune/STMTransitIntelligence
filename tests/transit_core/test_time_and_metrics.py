@@ -139,3 +139,23 @@ def test_reliability_score_counts_every_failure_kind():
     assert reliability_score([obs(CANCELED, None)]) == 0
     assert reliability_score([]) is None
     assert summarize(rows).reliability_score == reliability_score(rows)
+
+
+def test_anomaly_uses_the_pooled_reference_when_the_cell_is_thin():
+    from transit_core.metrics import anomaly_reference
+    thin = baseline(sample_count=10, p50=500.0, mad=10.0)
+    assert anomaly_reference(thin) is None  # no pooled reference stored: too few samples
+    thin.anomaly_p50_s, thin.anomaly_mad_s, thin.anomaly_sample_count, thin.anomaly_scope = 60.0, 60.0, 80, "day_type_hour"
+    assert anomaly_reference(thin) == (60.0, 60.0, "day_type_hour")
+    assert anomaly_z_score(600, thin) == pytest.approx(0.6745 * 540 / 60)  # judged against the pool, not 500 s
+    assert anomaly_reference(baseline())[2] == "cell"  # rows written before the fallback still work
+
+
+@pytest.mark.parametrize("weekday, hour, expected", [
+    (0, 0, ("weekday", "night")), (2, 8, ("weekday", "am_peak")), (2, 9, ("weekday", "midday")),
+    (2, 15, ("weekday", "pm_peak")), (2, 23, ("weekday", "evening")), (5, 12, ("saturday", "midday")),
+    (6, 17, ("sunday", "pm_peak")),
+])
+def test_pooling_groups(weekday, hour, expected):
+    from transit_core.gtfs_time import day_type, period
+    assert (day_type(weekday), period(hour)) == expected
