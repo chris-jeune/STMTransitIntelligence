@@ -153,6 +153,17 @@ class Dynamo:
                 return out
             kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
+    def scan(self, name: str) -> list[Any]:
+        """Every record of a (small) table, e.g. Alerts at speed-layer start-up."""
+        spec, table = TABLES[name], self._table(name)
+        out, kwargs = [], {}
+        while True:
+            page = table.scan(**kwargs)
+            out += [from_item(spec.record, i) for i in page.get("Items", [])]
+            if "LastEvaluatedKey" not in page:
+                return out
+            kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
     def create_tables(self) -> None:
         """Create every table on demand (for tests and DynamoDB Local; production tables come from infra)."""
         client = self.resource.meta.client

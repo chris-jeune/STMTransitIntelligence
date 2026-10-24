@@ -125,12 +125,12 @@ Cancellation rate uses `CANCELED` trips and `SKIPPED` stops. A scheduled trip ab
 | Service status | `/i3/v2/messages/etatservice` | 15 min | 96 | Slow-changing content; never below 15 s (`max-age`) |
 | **Total** | | | **~5,860 / 10,000** | ~40% headroom |
 
-**i3 interval to confirm:** poll every minute for one hour (60 requests), hash each response without its header, count distinct versions. If unplanned alerts appear and resolve within minutes, use 5 minutes (288 requests/day).
+**i3 interval, measured Oct 21 (23:06–00:06):** 60 polls at 1-minute intervals gave 5 distinct versions, each change exactly on a quarter hour (23:15, 23:30, 23:45, 00:00), twice with the same alert count but different content. STM appears to regenerate i3 every 15 minutes, so 15-minute polling loses nothing; the poller polls 1 minute after each quarter hour. One evening hour only: re-check in daytime.
 
 ### D8. Poller safeguards
 - **Daily request counter across all three feeds** with a safety cap (e.g. 9,500).
 - **HTTP 429:** exponential backoff (30 s → 60 s → 120 s), then retry.
-- **HTTP 400 (quota):** stop all feeds until the next day and alert. Detect the reset with one retry after midnight.
+- **HTTP 400 (quota):** stop all feeds and alert, then probe once an hour until a request succeeds. (Originally "one retry after midnight"; STM's reset time is unknown, and if it is UTC midnight a single local retry would lose most of a day. Implemented in `services/poller`.)
 - **Skip unchanged snapshots:** protobuf `header.timestamp`; i3 content hash **excluding `header`**.
 - **API key:** SSM Parameter Store on EC2; git-ignored `.env` locally.
 - **Development uses saved snapshots** in `tests/fixtures/`, not live calls (the quota is shared by every application on the account).
@@ -140,7 +140,7 @@ The data exists only to compute the service's metrics, so each level is kept onl
 
 | Layer | Content | Volume | Retention | Mechanism |
 |---|---|---|---|---|
-| **Bronze** `raw/` | Gzipped snapshots, ~10-min batches; i3 only on change | ~2.9 GB/day before compression | **3 days** | S3 Lifecycle |
+| **Bronze** `raw/` | Gzipped JSON Lines with base64 payloads, 60-s batches; unchanged snapshots skipped | ~1.2 GB/day stored (measured: trip updates 397 KB/snapshot, 2.5x smaller than raw; plain gzip would be 3.3x) | **3 days** | S3 Lifecycle |
 | **Silver** `curated/stop_observations/` | One row per trip × stop (Parquet) | Tens of MB/day (estimate) | **35 days** | S3 Lifecycle |
 | **Gold** DynamoDB `Baselines`, `RouteSummary` (+ optional daily partial aggregates) | Metrics served by the API | Small | Permanent | — |
 | Live DynamoDB `LiveState`, `Anomalies`, `Alerts`, `RequestLog` | Current state | Small | Short / until resolved | DynamoDB TTL |
@@ -149,7 +149,7 @@ The data exists only to compute the service's metrics, so each level is kept onl
 
 **Accepted trade-off:** after the bronze period, old history can't be reprocessed from scratch if a parser bug is found.
 
-**Result:** ~2–3 GB stored, within S3's 5 GB free tier; batched uploads cost about 5 cents/month.
+**Result:** ~3.6 GB of raw data at any time, within S3's 5 GB free tier. 60-s batches (chosen so the 1-minute streaming job sees fresh data) mean ~130k PUTs/month, about $0.70/month; base64 costs ~30% storage over plain gzip but lets Spark read batches natively as JSON Lines.
 
 ### D10. Live state uses vehicle positions, with a freshness filter
 `LiveState` ignores positions **older than 2 minutes** (maximum observed age 534 s).
@@ -174,8 +174,8 @@ Alert causes exist only as unstructured French text. v1 can only apply fixed key
 ## 5. Assumptions and open items
 
 1. Snapshot sizes come from one evening sample; rush hour is likely larger. Measure a full day.
-2. gzip ratio and silver size not yet measured (test on `tests/fixtures/sample_trip_updates.pb`).
-3. i3 change rate to be measured (D7).
+2. ~~gzip ratio not yet measured~~ Measured Oct 21: trip updates 1,003 KB → 300 KB gzip (3.3x), 397 KB in our base64 batch format (2.5x); vehicle positions 41 → 13 / 17 KB; i3 502 → 33 / 62 KB. Silver size still to measure on a full day.
+3. ~~i3 change rate to be measured~~ Measured (D7): refreshed on the quarter hour, evening sample.
 4. i3 authentication assumed identical to GTFS-RT (`apikey`).
 5. Quota reset time unknown; detected rather than assumed.
 6. The GTFS zip download likely doesn't count against the API quota (not served by `api.stm.info`); unconfirmed.

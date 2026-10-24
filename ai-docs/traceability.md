@@ -38,5 +38,13 @@ not yet checked against real data).
 | `libs/transit_core/` (pyproject, all modules) | Code | S2 | P26, P29–P41 | 72 pytest tests pass (AI-run); real-data runs on the full GTFS | pending review |
 | `tests/transit_core/`, `tests/fixtures/gtfs_subset/` | Tests / data | S2 | P26, P39, P41 | Tests pass; subset cut from STM's zip by `make_gtfs_fixture.py` | pending review |
 | `scripts/make_gtfs_fixture.py`, `requirements-dev.txt`, `.gitignore` | Code / config | S2 | P26, P39, P41 | Script run to produce the fixture | pending review |
+| `services/poller/` (stm_poller, requirements) | Code | S2 | P47 | 11 tests (fake HTTP and clock); live runs to a local lake and to S3 | pending review |
+| `spark/static_gtfs/static_loader.py` | Code | S2 | P47, P51 | 6 tests; archived the real GTFS locally and to S3 (SHA-256 matches the manifest) | pending review |
+| `spark/batch/batch_job.py` | Code | S2 | P47 | 4 Spark tests incl. parity with transit_core; curated one live hour | pending review |
+| `spark/streaming/streaming_job.py` | Code | S2 | P47 | 3 tests (moto); replayed live data | pending review |
+| `scripts/measure_i3_changes.py` | Code | S2 | P47 | Run for an hour against the live i3 API | pending review |
+| `transit_core` S2 additions (finalized_stop_observations, select_version, alert keys from stop codes, Dynamo.scan, prediction_errors keys) | Code | S2 | P47 | Tests pass | pending review |
+| `tests/poller/`, `tests/pipeline/`, `tests/conftest.py` | Tests | S2 | P47 | 100 tests pass (AI-run) | pending review |
+| `CLAUDE.md`, `docs/stm-data-analysis.md`, pipeline READMEs (measurements, AWS setup) | Documentation | S2 | P47, P50–P53 | Figures from live runs; AWS facts read from the API | pending review |
 
 Update the **Status** column as the team checks each item. Add rows for every new AI-assisted artifact.

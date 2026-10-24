@@ -96,3 +96,15 @@ def load_directions(source: str | Path) -> dict[tuple[str, str], int]:
         if legacy and r.get("direction_id", "") != "":
             out[(r["route_id"], legacy)] = int(r["direction_id"])
     return out
+
+
+def select_version(versions: Iterable[dict], service_date: str) -> dict | None:
+    """Newest static version valid on service_date (YYYYMMDD), analysis D4.
+
+    versions: entries of static/versions.json with feed_version, feed_start_date, feed_end_date.
+    Versions overlap (one zip can span two schedule periods), so the newest one wins; STM's
+    feed_version starts with its publication timestamp, so it sorts by age.
+    """
+    valid = [v for v in versions
+             if (v.get("feed_start_date") or "0") <= service_date <= (v.get("feed_end_date") or "99999999")]
+    return max(valid, key=lambda v: v["feed_version"], default=None)

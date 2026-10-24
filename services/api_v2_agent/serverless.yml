@@ -1,0 +1,36 @@
+service: transit-api-v2
+frameworkVersion: '3'
+
+provider:
+  name: aws
+  region: ${env:AWS_REGION, 'us-east-2'}
+  stage: ${env:STAGE, 'dev'}
+  environment:
+    MOCK_MODE: "false"
+    PYTHONPATH: /var/task
+    AGENT_MOCK: "false"
+    AGENT_MAX_STEPS: "4"
+    FAULT_INJECT: "false"
+    MODEL_PATH: "/var/task/model.gguf"
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action:
+            - dynamodb:GetItem
+            - dynamodb:Query
+          Resource:
+            - arn:aws:dynamodb:*:*:table/RouteSummary
+            - arn:aws:dynamodb:*:*:table/Anomalies
+            - arn:aws:dynamodb:*:*:table/Alerts
+
+functions:
+  api:
+    image: 008638004445.dkr.ecr.us-east-2.amazonaws.com/transit-api-v2:latest
+    timeout: 29
+    memorySize: 3008
+    snapStart: true
+    events:
+      - httpApi:
+          path: /routes/{route_id}/reliability
+          method: GET

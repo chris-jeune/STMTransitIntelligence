@@ -73,3 +73,16 @@ questions, commit/push instructions, logging instructions).
 
 **P41**
 > can we do the database access helpers and the route summaries?
+
+**P47**
+> do 3, 4, 5, 6, 7
+
+**P50**
+> check it now. check if we can set up the databases and such and all the things i need for my side of things
+
+**P51** (answers to the AI's two questions: create the resources? / AWS help level)
+> Create all (Recommended)
+> High
+
+**P53**
+> do i want to store an api key as a secure parameter or as a secret in secret manager
