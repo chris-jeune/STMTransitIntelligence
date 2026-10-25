@@ -30,11 +30,12 @@ COPY --from=builder /var/lang/lib/python3.12/site-packages/llama_cpp \
 COPY --from=builder /var/lang/lib/python3.12/site-packages/llama_cpp_python-*.dist-info \
                     /var/lang/lib/python3.12/site-packages/
 
+COPY libs/transit_core/ ${LAMBDA_TASK_ROOT}/libs/transit_core/
 COPY requirements-dev.txt ${LAMBDA_TASK_ROOT}/requirements-dev.txt
 RUN grep -v 'llama-cpp-python' ${LAMBDA_TASK_ROOT}/requirements-dev.txt \
       > /tmp/runtime-reqs.txt || true; \
     if [ -s /tmp/runtime-reqs.txt ]; then \
-        pip install --no-cache-dir -r /tmp/runtime-reqs.txt; \
+        cd ${LAMBDA_TASK_ROOT} && pip install --no-cache-dir -r /tmp/runtime-reqs.txt; \
     fi
 
 RUN pip install --no-cache-dir diskcache numpy jinja2 typing-extensions
