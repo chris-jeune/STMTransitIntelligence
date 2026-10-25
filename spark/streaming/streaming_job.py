@@ -138,15 +138,22 @@ class SpeedLayer:
 def stream(lake: str, checkpoint: str, layer: SpeedLayer, trigger: str = "1 minute") -> Any:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "batch"))
     from batch_job import RAW_SCHEMA, get_spark
+    from pyspark.sql import functions as F
     import base64
 
     spark = get_spark("streaming_job")
     raw = spark.readStream.schema(RAW_SCHEMA).json(f"{lake.rstrip('/')}/raw/*/*/*/*.jsonl.gz")
 
-    def handle(df, batch_id):  # runs on the driver; a micro-batch is a few small files
-        snaps = [RawSnapshot(r.feed, int(r.fetched_at), base64.b64decode(r.payload_b64)) for r in df.collect()]
+    def handle(df, batch_id):
+        # SpeedLayer.process only uses the newest snapshot per feed, so reduce in Spark and
+        # collect at most one row per feed; collecting a backlog of payloads OOMs the driver.
+        newest = (df.groupBy("feed")
+                    .agg(F.max_by("payload_b64", "fetched_at").alias("payload_b64"),
+                         F.max("fetched_at").alias("fetched_at"))
+                    .collect())
+        snaps = [RawSnapshot(r.feed, int(r.fetched_at), base64.b64decode(r.payload_b64)) for r in newest]
         c = layer.process(snaps)
-        log.info("batch %s: %d snapshots, %s", batch_id, len(snaps), c)
+        log.info("batch %s: %d feeds, %s", batch_id, len(snaps), c)
 
     return (raw.writeStream.foreachBatch(handle).option("checkpointLocation", checkpoint)
             .trigger(processingTime=trigger).start())

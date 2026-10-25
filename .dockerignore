@@ -1,0 +1,41 @@
+# Secrets and local env
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# VCS / editor / OS
+.git/
+.github/
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Not needed inside images
+tests/
+docs/
+ai-docs/
+loadtest/
+scripts/
+*.md
+!libs/transit_core/README.md
+
+# Data and build output
+*.zip
+*.parquet
+*.pb
+data/
+spark-checkpoints/
+dist/
+build/
