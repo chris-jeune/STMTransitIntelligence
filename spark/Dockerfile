@@ -39,6 +39,6 @@ RUN mkdir -p /opt/spark-extra-jars && \
       -o /opt/spark-extra-jars/aws-sdk.jar
 
 # Load S3A libraries when Spark starts
-ENV PYSPARK_SUBMIT_ARGS="--jars /opt/spark-extra-jars/hadoop-aws.jar,/opt/spark-extra-jars/aws-sdk.jar pyspark-shell"
-
+# Use the EC2 instance role for S3 authentication
+ENV PYSPARK_SUBMIT_ARGS="--jars /opt/spark-extra-jars/hadoop-aws.jar,/opt/spark-extra-jars/aws-sdk.jar --conf spark.hadoop.fs.s3a.aws.credentials.provider=com.amazonaws.auth.InstanceProfileCredentialsProvider pyspark-shell"
 CMD ["python", "spark/batch/batch_job.py", "--help"]

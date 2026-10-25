@@ -1,0 +1,57 @@
+
+name: stm-transit-intelligence
+
+services:
+  poller:
+    build:
+      context: .
+      dockerfile: services/poller/Dockerfile
+    image: stm-poller:local
+    restart: unless-stopped
+    environment:
+      AWS_DEFAULT_REGION: us-east-2
+      AWS_EC2_METADATA_DISABLED: "false"
+      SINK: s3
+      S3_BUCKET: stm-transit-008638004445
+      STM_API_KEY_PARAM: /transit/stm/api_key
+
+  spark-streaming:
+    build:
+      context: .
+      dockerfile: spark/Dockerfile
+    image: stm-spark:local
+    restart: unless-stopped
+    command:
+      - python
+      - spark/streaming/streaming_job.py
+      - stream
+      - --lake
+      - s3a://stm-transit-008638004445
+      - --checkpoint
+      - s3a://stm-transit-008638004445/checkpoints/speed
+    environment:
+      AWS_DEFAULT_REGION: us-east-2
+      AWS_EC2_METADATA_DISABLED: "false"
+
+  spark-batch:
+    image: stm-spark:local
+    profiles: ["jobs"]
+    command:
+      - python
+      - spark/batch/batch_job.py
+      - curate
+      - --lake
+      - s3a://stm-transit-008638004445
+    environment:
+      AWS_DEFAULT_REGION: us-east-2
+
+  static-gtfs:
+    image: stm-spark:local
+    profiles: ["jobs"]
+    command:
+      - python
+      - spark/static_gtfs/static_loader.py
+      - --bucket
+      - stm-transit-008638004445
+    environment:
+      AWS_DEFAULT_REGION: us-east-2
