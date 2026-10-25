@@ -96,12 +96,18 @@ def get_spark(app: str = "batch_job", master: str | None = None) -> SparkSession
     extra = [str(here), str(here.parent / "static_gtfs"), str(here.parent / "streaming")]
     current = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]
     os.environ["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(extra + current))
-    builder = (SparkSession.builder.appName(app).config("spark.sql.session.timeZone", "UTC")
-               .config("spark.sql.execution.arrow.pyspark.enabled", "true")
-               .config("spark.sql.shuffle.partitions", os.environ.get("SHUFFLE_PARTITIONS", "8"))
-               .config("spark.ui.enabled", "false"))
+    builder = (
+        SparkSession.builder
+        .appName(app)
+        .config("spark.sql.session.timeZone", "UTC")
+        .config("spark.sql.execution.arrow.pyspark.enabled", "true")
+        .config("spark.sql.shuffle.partitions", os.environ.get("SHUFFLE_PARTITIONS", "8"))
+        .config("spark.default.parallelism", "2")
+        .config("spark.sql.files.maxPartitionBytes", "134217728")
+        .config("spark.ui.enabled", "false")
+    )
     if master or not os.environ.get("SPARK_MASTER"):
-        builder = builder.master(master or "local[*]")
+        builder = builder.master(master or "local[2]")
     return builder.getOrCreate()
 
 

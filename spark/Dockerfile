@@ -20,8 +20,9 @@ COPY libs/transit_core/ ./libs/transit_core/
 RUN pip install --no-cache-dir ./libs/transit_core && \
     pip install --no-cache-dir \
         pyspark==3.5.9 \
-        pandas \
-        pyarrow
+        "pandas>=2.2,<3" \
+        pyarrow \
+        setuptools
 
 # Copy Spark jobs
 COPY spark/ ./spark/
