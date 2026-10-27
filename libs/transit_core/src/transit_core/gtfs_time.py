@@ -39,3 +39,18 @@ def local_weekday_hour(epoch: int, tz: ZoneInfo = MONTREAL) -> tuple[int, int]:
     """(weekday 0 = Monday, hour 0-23) of an epoch in local time."""
     t = datetime.fromtimestamp(epoch, tz)
     return t.weekday(), t.hour
+
+
+# Pooling groups for the anomaly fallback (metrics.anomaly_reference): when a weekday x hour cell has
+# too few samples, the batch job pools the same hour over the day type, then the day type's period.
+# Public holidays count as their weekday (assumption).
+PERIODS = (("night", 0, 6), ("am_peak", 6, 9), ("midday", 9, 15), ("pm_peak", 15, 19), ("evening", 19, 24))
+
+
+def day_type(weekday: int) -> str:
+    """0-4 -> weekday, 5 -> saturday, 6 -> sunday."""
+    return "weekday" if weekday < 5 else "saturday" if weekday == 5 else "sunday"
+
+
+def period(hour: int) -> str:
+    return next(name for name, lo, hi in PERIODS if lo <= hour % 24 < hi)

@@ -94,3 +94,18 @@ def test_replay_a_local_lake(store, tmp_path):
         sink.write([RawSnapshot(feed, NOW - 30, payload)])
     counts = sj.replay(str(tmp_path / "lake"), sj.SpeedLayer.start(None, store))  # dry run: no DynamoDB
     assert counts.live == 426 and counts.alerts_written > 800 and counts.anomalies == 0
+
+
+def test_anomaly_judged_against_the_pooled_reference(store, db):
+    layer = sj.SpeedLayer.start(db, store)
+    expected, _ = build_live_state(parse_vehicle_positions(VP), parse_trip_updates(TU),
+                                   layer.schedules.schedule("20261014", {v.trip_id for v in parse_vehicle_positions(VP).vehicles}))
+    bus = next(r for r in expected if r.delay_s is not None)
+    weekday, hour = local_weekday_hour(NOW)
+    # the cell has only 5 samples (and a misleading median), the weekday pool has 80
+    db.put("Baselines", [Baseline(bus.route_id, bus.current_stop_id, weekday, hour, 90.0, 0.0, float(bus.delay_s),
+                                  60.0, 30.0, 0.0, None, None, None, 5, "last 28 days", "2026-10-16T00:00:00Z",
+                                  float(bus.delay_s - 600), 30.0, 80, "day_type_hour")])
+    layer.process(snaps(), now=NOW)
+    a = db.query("Anomalies", bus.route_id)
+    assert len(a) == 1 and a[0].baseline_scope == "day_type_hour" and a[0].baseline_delay_s == bus.delay_s - 600

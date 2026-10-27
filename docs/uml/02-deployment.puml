@@ -20,7 +20,7 @@ cloud "AWS account (budget + alerts, cost allocation tags)" {
     artifact "CloudWatch agent" as CWA
   }
 
-  database "Amazon S3\nlifecycle: raw 3 d, curated 35 d" as S3
+  database "Amazon S3\nlifecycle: raw 2 d, curated 63 d" as S3
   database "Amazon DynamoDB\n(on-demand)" as DDB
   node "Amazon CloudWatch\ndashboard + alarms" as CW
   node "SSM Parameter Store\nSTM key, LLM key" as SSM

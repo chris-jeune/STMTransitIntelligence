@@ -22,7 +22,7 @@ loop trip updates + vehicle positions every 30 s, i3 every 15 min
   end
 end
 loop every ~10 min
-  P -> S3 : put batch raw/feed=…/date=…/hour=…/ (retention 3 days)
+  P -> S3 : put batch raw/feed=…/date=…/hour=…/ (retention 2 days)
 end
 
 loop every 1 min
@@ -36,7 +36,7 @@ end
 loop every hour
   SB -> S3 : read last hour of raw snapshots
   SB -> SB : dedupe to final prediction per (trip, stop)
-  SB -> S3 : write curated StopObservation (Parquet, retention 35 days)
+  SB -> S3 : write curated StopObservation (Parquet, retention 63 days)
   SB -> S3 : read curated history (window)
   SB -> SB : aggregate on-time %, delay percentiles,\ncancellation rate, reliability score
   SB -> DDB : batch write Baselines, RouteSummary

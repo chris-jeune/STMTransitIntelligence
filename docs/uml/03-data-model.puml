@@ -36,8 +36,12 @@ package "DynamoDB (operational store)" #F8FAFC {
     bunching_pct : N  // pairs closer than 25% of scheduled gap
     excess_wait_s : N  // actual - scheduled average wait
     sample_count : N
-    window : S  // e.g. last 28 days
+    window : S  // last 56 days
     computed_at : S
+    anomaly_p50_s : N  // reference for anomalies: the cell if >= 30 samples,
+    anomaly_mad_s : N  // else same hour over the day type,
+    anomaly_sample_count : N  // else the day type's period
+    anomaly_scope : S  // cell | day_type_hour | day_type_period
   }
   class Anomalies <<table>> {
     PK route_id : S
@@ -45,9 +49,10 @@ package "DynamoDB (operational store)" #F8FAFC {
     --
     stop_id : S
     observed_delay_s : N
-    baseline_delay_s : N  // baseline median (p50)
+    baseline_delay_s : N  // median it was judged against (anomaly_p50_s)
     z_score : N  // robust: 0.6745 x (observed - p50) / max(MAD, 30 s)
     ttl : N
+    baseline_scope : S  // which Baselines level was used
   }
   class SegmentDelays <<table>> {
     PK route_id : S
@@ -122,12 +127,12 @@ package "DynamoDB (operational store)" #F8FAFC {
 }
 
 package "S3 data lake (history)" #F8FAFC {
-  class RawSnapshot <<raw/feed=…/date=…/hour=… (3 days)>> {
+  class RawSnapshot <<raw/feed=…/date=…/hour=… (2 days)>> {
     snapshot_ts
     feed : trip_updates | vehicle_positions | i3
     payload : gzip bytes (unchanged)
   }
-  class StopObservation <<curated/stop_observations (Parquet, 35 days)>> {
+  class StopObservation <<curated/stop_observations (Parquet, 63 days)>> {
     start_date  // service day from GTFS-RT (YYYYMMDD)
     trip_id
     route_id

@@ -62,15 +62,29 @@ def robust_z_score(observed_s: float, median_s: float, mad_s: float,
     return _MAD_TO_STD * (observed_s - median_s) / max(mad_s, mad_floor_s)
 
 
+def anomaly_reference(baseline: Baseline) -> tuple[float, float, str] | None:
+    """(median, MAD, scope) a live delay at this cell is judged against, or None if too few samples.
+
+    A weekday x hour cell sees only ~8 days in a 56-day window, so some cells have < 30 samples. The
+    batch job then stores a pooled reference in the row (anomaly_*): the same hour over the day type
+    (e.g. all weekdays at 23:00), else the day type's period (e.g. Saturday evening). Rows without it
+    fall back to the cell's own statistics when those are big enough.
+    """
+    if baseline.anomaly_p50_s is not None and baseline.anomaly_mad_s is not None:
+        return baseline.anomaly_p50_s, baseline.anomaly_mad_s, baseline.anomaly_scope or "cell"
+    if (baseline.sample_count >= MIN_BASELINE_SAMPLES
+            and baseline.p50_delay_s is not None and baseline.mad_delay_s is not None):
+        return baseline.p50_delay_s, baseline.mad_delay_s, "cell"
+    return None
+
+
 def anomaly_z_score(observed_delay_s: int, baseline: Baseline) -> float | None:
-    """Robust z of a live delay against its Baselines row, or None if the baseline is too thin.
+    """Robust z of a live delay against its anomaly reference, or None if there isn't one.
 
     The delay is anomalous when abs(result) >= ANOMALY_Z.
     """
-    if (baseline.sample_count < MIN_BASELINE_SAMPLES
-            or baseline.p50_delay_s is None or baseline.mad_delay_s is None):
-        return None
-    return robust_z_score(observed_delay_s, baseline.p50_delay_s, baseline.mad_delay_s)
+    ref = anomaly_reference(baseline)
+    return None if ref is None else robust_z_score(observed_delay_s, ref[0], ref[1])
 
 
 def reliability_score(observations: Iterable[StopObservation]) -> float | None:
