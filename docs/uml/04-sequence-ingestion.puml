@@ -23,8 +23,10 @@ loop trip updates + vehicle positions every 30 s, i3 every 15 min
   end
 end
 loop every 60 s
+  P -> LD : batch (local copy for streaming)
+end
+loop every 30 min
   P -> S3 : put batch raw/feed=…/date=…/hour=…/ (retention 2 days)
-  P -> LD : same batch (local copy)
 end
 
 loop every 5 min

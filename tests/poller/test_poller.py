@@ -231,3 +231,50 @@ def test_both_sink_writes_s3_and_local(tmp_path, monkeypatch):
         assert boto3.client("s3").list_objects_v2(Bucket="lake")["Contents"][0]["Key"] == key
     with pytest.raises(RuntimeError):
         make_sink(Config(api_key="k", sink="both"))
+
+
+def test_slow_sink_uploads_every_s3_batch_seconds_and_on_close():
+    from stm_poller.poller import SlowSink
+
+    class Inner:
+        def __init__(self):
+            self.batches, self.fail = [], False
+
+        def write(self, snaps):
+            if self.fail:
+                raise OSError("S3 down")
+            self.batches.append([s.fetched_at for s in snaps])
+            return "key"
+
+    now = [T0]
+    inner = Inner()
+    sink = SlowSink(inner, 1800, clock=lambda: now[0])
+    for i in range(31):  # one 60-s batch a minute; the 31st arrives 30 minutes after the first
+        sink.write([RawSnapshot("trip_updates", T0 + 60 * i + 30, b"x"), RawSnapshot("trip_updates", T0 + 60 * i, b"y")])
+        now[0] += 60
+    assert len(inner.batches) == 1 and len(inner.batches[0]) == 62  # one object for the 30 minutes
+    assert inner.batches[0] == sorted(inner.batches[0])
+    sink.write([RawSnapshot("trip_updates", now[0], b"z")])
+    now[0] += 1800
+    inner.fail = True
+    sink.write([RawSnapshot("trip_updates", now[0], b"w")])  # due, but S3 fails: kept, not raised
+    assert len(inner.batches) == 1
+    sink.write([RawSnapshot("i3", now[0], b"{}")])
+    inner.fail = False
+    sink.close()
+    assert sorted(len(b) for b in inner.batches) == [1, 2, 62]
+
+
+def test_both_sink_with_s3_interval_keeps_local_writes_immediate(tmp_path, monkeypatch):
+    from stm_poller.poller import SlowSink, TeeSink, make_sink
+    for k, v in {"AWS_ACCESS_KEY_ID": "t", "AWS_SECRET_ACCESS_KEY": "t", "AWS_DEFAULT_REGION": "us-east-2"}.items():
+        monkeypatch.setenv(k, v)
+    with mock_aws():
+        boto3.client("s3").create_bucket(Bucket="lake", CreateBucketConfiguration={"LocationConstraint": "us-east-2"})
+        sink = make_sink(Config(api_key="k", sink="both", s3_bucket="lake", local_dir=str(tmp_path), s3_batch_seconds=1800))
+        assert isinstance(sink, TeeSink) and isinstance(sink.sinks[1], SlowSink)
+        key = sink.write([RawSnapshot("i3", T0, b"{}")])
+        assert (tmp_path / key).exists()
+        assert "Contents" not in boto3.client("s3").list_objects_v2(Bucket="lake")
+        sink.close()
+        assert boto3.client("s3").list_objects_v2(Bucket="lake")["KeyCount"] == 1

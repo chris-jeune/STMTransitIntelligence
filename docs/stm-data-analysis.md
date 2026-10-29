@@ -140,7 +140,7 @@ The data exists only to compute the service's metrics, so each level is kept onl
 
 | Layer | Content | Volume | Retention | Mechanism |
 |---|---|---|---|---|
-| **Bronze** `raw/` | Gzipped JSON Lines with base64 payloads, 60-s batches; unchanged snapshots skipped | ~1.2 GB/day stored (measured: trip updates 397 KB/snapshot, 2.5x smaller than raw; plain gzip would be 3.3x) | **2 days** | S3 Lifecycle |
+| **Bronze** `raw/` | Gzipped JSON Lines with base64 payloads, 30-min batches per feed; unchanged snapshots skipped | ~1.2 GB/day stored (measured: trip updates 397 KB/snapshot, 2.5x smaller than raw; plain gzip would be 3.3x) | **2 days** | S3 Lifecycle |
 | **Silver** `curated/stop_observations/` | One row per trip × stop (Parquet) | ~0.7 MB/hour measured at night (all three curated datasets) | **63 days** (56-day baseline window + a week) | S3 Lifecycle |
 | **Gold** DynamoDB `Baselines`, `RouteSummary` (+ optional daily partial aggregates) | Metrics served by the API | Small | Permanent | — |
 | Live DynamoDB `LiveState`, `Anomalies`, `Alerts`, `RequestLog` | Current state | Small | Short / until resolved | DynamoDB TTL |
@@ -149,7 +149,7 @@ The data exists only to compute the service's metrics, so each level is kept onl
 
 **Accepted trade-off:** after the bronze period, old history can't be reprocessed from scratch if a parser bug is found.
 
-**Result:** ~2.4 GB of raw data at any time, within S3's 5 GB free tier. 60-s batches (the streaming job reads a local copy every 5 minutes) mean ~130k PUTs/month, about $0.70/month; base64 costs ~30% storage over plain gzip but lets Spark read batches natively as JSON Lines.
+**Result:** ~2.4 GB of raw data at any time, within S3's 5 GB free tier. 30-min batches (the streaming job reads a 60-s local copy every 5 minutes) mean ~4.5k PUTs/month, about $0.02/month; base64 costs ~30% storage over plain gzip but lets Spark read batches natively as JSON Lines.
 
 ### D10. Live state uses vehicle positions, with a freshness filter
 `LiveState` ignores positions **older than 2 minutes** (maximum observed age 534 s).

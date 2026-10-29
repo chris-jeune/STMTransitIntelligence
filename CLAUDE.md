@@ -99,8 +99,9 @@ Rejected / changed:
 
 1. **Poller** (`services/poller/stm_poller`, Python container, EC2): polls trip updates + vehicle positions
    every 30 s, back to back, and i3 every 15 min (~5,860 req/day of the 10,000 quota), skips unchanged
-   snapshots, writes raw batches every **60 s** to S3 and to a local folder on the same EC2 (`SINK=both`,
-   `LOCAL_DIR`) that the streaming job reads (~130k PUTs/month ≈ $0.70). Quota counter persisted; 429 → back off 30/60/120 s; 400 → stop, probe hourly.
+   snapshots, writes raw batches every **60 s** to a local folder on the same EC2 (`SINK=both`, `LOCAL_DIR`)
+   that the streaming job reads, and to S3 every **30 min** (`S3_BATCH_SECONDS=1800`, one object per feed;
+   ~4.5k PUTs/month). Hourly `curate` runs at :35 past the hour, after the last upload of the hour. Quota counter persisted; 429 → back off 30/60/120 s; 400 → stop, probe hourly.
    Does nothing else. Spark has no HTTP source, so the poller lands files that Spark reads.
 2. **Static GTFS loader** (`spark/static_gtfs/static_loader.py`): **daily**, hashes the STM zip, stores every
    new version under `static/gtfs_version=<v>/` (zip + manifest + Parquet), indexes them in
@@ -299,7 +300,7 @@ Every folder has a README describing its contents and owner.
   (`feat/stream-local`). EC2 24/7 alone exceeds the remaining credits before D4 → plan decision needed.
 - Next: (1) poller running continuously (Docker → EC2 with Anuli; laptop → S3 works meanwhile);
   (2) tell Anuli: Anomalies recreated with SK `sk`, TTL enabled, `TransitPipelineAccess` on her EC2 role;
-  (3) cron on EC2: loader daily, `curate` hourly, `aggregate` weekly; streaming job as a
+  (3) cron on EC2: loader daily, `curate` hourly at :35 (after the 30-min S3 upload), `aggregate` weekly; streaming job as a
   long-running container.
 
 ## Open questions / assumptions

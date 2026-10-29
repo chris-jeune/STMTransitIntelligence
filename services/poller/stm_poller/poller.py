@@ -10,6 +10,10 @@
 - Snapshots are batched per feed (BATCH_SECONDS, default 60 s)
   and written with transit_core.s3 to S3 or, for local development, to a directory with the same
   key layout. A failed write keeps the batch and retries on the next flush.
+- SINK=both writes each batch to LOCAL_DIR (read by the streaming job) and buffers it for S3, which
+  gets one object per feed every S3_BATCH_SECONDS (default BATCH_SECONDS; 1800 on EC2). A batch of up
+  to an hour still lands in the hour partition of its first snapshot, which curate's 70-minute
+  look-back covers; curate must run after the last upload of its hour (:35 past the hour at 1800 s).
 """
 
 from __future__ import annotations
@@ -51,6 +55,7 @@ class Config:
     i3_interval_s: int = 900
     i3_offset_s: int = 60  # poll i3 this long after each 15-min boundary (when STM refreshes it)
     batch_seconds: int = 60
+    s3_batch_seconds: int | None = None  # SINK=both: S3 upload interval (None = batch_seconds)
     daily_cap: int = 9500
     state_path: str = "poller_state.json"
     timeout_s: int = 20
@@ -70,6 +75,7 @@ class Config:
             s3_bucket=env("S3_BUCKET"), rt_interval_s=int(env("RT_INTERVAL_S", 30)),
             i3_interval_s=int(env("I3_INTERVAL_S", 900)), i3_offset_s=int(env("I3_OFFSET_S", 60)),
             batch_seconds=int(env("BATCH_SECONDS", 60)),
+            s3_batch_seconds=int(env("S3_BATCH_SECONDS")) if env("S3_BATCH_SECONDS") else None,
             daily_cap=int(env("DAILY_CAP", 9500)), state_path=env("STATE_PATH", "poller_state.json"),
         )
 
@@ -277,6 +283,8 @@ class Poller:
                 self.sleep(max(0.0, min(wake - self.clock(), 5.0)))
         finally:
             self.flush(force=True)
+            if hasattr(self.sink, "close"):
+                self.sink.close()
             log.info("stopped; requests today %d, stored %s, unchanged %s, errors %d",
                      self.quota.used, self.stats.stored, self.stats.unchanged, self.stats.errors)
 
@@ -291,11 +299,52 @@ class TeeSink:
     def write(self, snapshots: list[RawSnapshot]) -> str:
         return [s.write(snapshots) for s in self.sinks][0]
 
+    def close(self) -> None:
+        for s in self.sinks:
+            if hasattr(s, "close"):
+                s.close()
+
+
+class SlowSink:
+    """Buffers batches per feed and writes them to `inner` as one batch once the oldest is `seconds`
+    old (fewer, larger S3 objects). A failed write is logged and retried on the next batch, never
+    raised: raising would make the poller resend batches this sink already holds."""
+
+    def __init__(self, inner: Any, seconds: int, clock: Callable[[], float] = time.time):
+        self.inner, self.seconds, self.clock = inner, seconds, clock
+        self.held: dict[str, list[RawSnapshot]] = {}
+        self.since: dict[str, float] = {}
+
+    def write(self, snapshots: list[RawSnapshot]) -> str:
+        feed = snapshots[0].feed
+        self.held.setdefault(feed, []).extend(snapshots)
+        self.since.setdefault(feed, self.clock())
+        self._send(force=False)
+        return f"held {feed} ({len(self.held.get(feed, []))} snapshots)"
+
+    def close(self) -> None:
+        self._send(force=True)
+
+    def _send(self, force: bool) -> None:
+        for feed in list(self.held):
+            if not force and self.clock() - self.since[feed] < self.seconds:
+                continue
+            try:
+                key = self.inner.write(sorted(self.held[feed], key=lambda s: s.fetched_at))
+            except Exception as e:
+                log.warning("S3 write of %d %s snapshots failed, retrying later: %s", len(self.held[feed]), feed, e)
+                continue
+            log.info("uploaded %s (%d snapshots)", key, len(self.held[feed]))
+            del self.held[feed], self.since[feed]
+
 
 def make_sink(config: Config) -> Any:
     if config.sink in ("s3", "both"):
         if not config.s3_bucket:
             raise RuntimeError(f"SINK={config.sink} needs S3_BUCKET")
         s3 = S3Sink(config.s3_bucket)
-        return TeeSink(s3, LocalSink(config.local_dir)) if config.sink == "both" else s3
+        if config.sink == "s3":
+            return s3
+        slow = config.s3_batch_seconds and config.s3_batch_seconds > config.batch_seconds
+        return TeeSink(LocalSink(config.local_dir), SlowSink(s3, config.s3_batch_seconds) if slow else s3)
     return LocalSink(config.local_dir)

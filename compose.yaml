@@ -15,6 +15,7 @@ services:
       # (a file stream on S3 cost ~$25/day in LIST/checkpoint requests)
       SINK: both
       LOCAL_DIR: /opt/stm/raw-local
+      S3_BATCH_SECONDS: "1800"  # S3 gets one object per feed every 30 min; the local copy stays at 60 s
       STATE_PATH: /opt/stm/poller_state.json  # quota counter survives container restarts
       S3_BUCKET: stm-transit-008638004445
       STM_API_KEY_PARAM: /transit/stm/api_key
