@@ -11,8 +11,11 @@
   - `prediction_errors`: STM's earlier predictions for those stops vs their final prediction (reads trip
     updates from 70 min before the hour).
   - `vehicle_occupancy`: fresh vehicle positions (≤ 2 min old).
-- **`aggregate`, daily**: curated → DynamoDB `Baselines`, `SegmentDelays`, `Crowding`, `PredictionAccuracy`
-  (28 days) and `RouteSummary` (14 days). Daily because every DynamoDB write is billed and Baselines is large.
+- **`aggregate`, weekly**: curated → DynamoDB `Baselines`, `SegmentDelays`, `Crowding`, `PredictionAccuracy`
+  (`--window-days`, default 56; curated data is kept 63 days) and `RouteSummary` (14 days). Weekly because every DynamoDB write is billed and
+  Baselines / SegmentDelays reach ~1–2 M rows each at weekday × hour. Each Baselines row gets its anomaly
+  reference: the cell if it has ≥ 30 samples, else the same hour pooled over the day type, else the day type's
+  period. `--driver-writes` writes DynamoDB from the driver (small local runs; needed on Windows).
 
 Spark only distributes work: rows are grouped by trip (or aggregate key) and handed to `transit_core`, so the
 numbers equal v1's and v2's. Tests assert Spark output == pure `transit_core` output.

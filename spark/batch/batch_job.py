@@ -9,10 +9,13 @@ curate (hourly, for the previous UTC hour H)
                         each stop lands in exactly one hour, so hours never double count)
     prediction_errors   STM's earlier predictions for those stops vs their final prediction
     vehicle_occupancy   fresh vehicle positions (<= 2 min old), one row per reading
-aggregate (daily)
-  Recomputes Baselines, SegmentDelays, Crowding, PredictionAccuracy (last 28 days) and RouteSummary
-  (last 14 days) from curated data and writes them to DynamoDB. Daily, not hourly: these tables are
-  large and every item written is billed.
+aggregate (weekly)
+  Recomputes Baselines, SegmentDelays, Crowding, PredictionAccuracy (last --window-days, default 56) and
+  RouteSummary (last 14 days) from curated data and writes them to DynamoDB. Weekly: Baselines and
+  SegmentDelays reach ~1-2 M rows each at weekday x hour and every item written is billed; a 56-day
+  baseline barely moves in a week. Each Baselines row also carries its anomaly reference: the cell
+  itself when it has >= 30 samples, else the same hour pooled over the day type, else the day type's
+  period (transit_core.metrics.anomaly_reference).
 
 Spark only distributes the work: rows are grouped by trip (or by aggregate key) and each group is
 handed to the transit_core functions, so the numbers are identical to v1 / v2 (canary correctness).
@@ -48,8 +51,9 @@ import static_loader  # noqa: E402
 from transit_core import gtfs_rt  # noqa: E402
 from transit_core.gtfs_rt import StopTimePrediction, TripStatus, TripUpdatesSnapshot  # noqa: E402
 from transit_core.gtfs_static import ScheduledStop, StaticSchedule, Trip, select_version  # noqa: E402
-from transit_core.gtfs_time import local_weekday_hour  # noqa: E402
-from transit_core.metrics import route_summaries, summarize  # noqa: E402
+from transit_core.gtfs_time import PERIODS, local_weekday_hour  # noqa: E402
+from transit_core.metrics import (MIN_BASELINE_SAMPLES, median_absolute_deviation, percentile,  # noqa: E402
+                                  route_summaries, summarize)
 from transit_core.observations import finalized_stop_observations  # noqa: E402
 from transit_core.s3 import raw_prefix  # noqa: E402
 from transit_core.schemas import Baseline, Crowding, PredictionAccuracy, RouteSummary, SegmentDelay, StopObservation  # noqa: E402
@@ -60,7 +64,7 @@ log = logging.getLogger("batch_job")
 
 HOUR = 3600
 TU_LOOKBACK_S = 70 * 60
-BASELINE_DAYS = 28
+BASELINE_DAYS = 56  # with the pooled fallback: 88% of cells use their own stats (28 days: 36%)
 SUMMARY_DAYS = 14
 WINDOW_LABEL = f"last {BASELINE_DAYS} days"
 
@@ -294,6 +298,52 @@ def write_curated(dfs: dict[str, DataFrame], lake: str, hour_start: int, writer:
 
 # --- daily aggregates ------------------------------------------------------------------------------
 
+def with_buckets(df: DataFrame) -> DataFrame:
+    """Add day_type / period from weekday / hour (same rule as transit_core.gtfs_time)."""
+    p = F.lit(None).cast("string")
+    for name, lo, hi in reversed(PERIODS):
+        p = F.when((F.col("hour") >= lo) & (F.col("hour") < hi), F.lit(name)).otherwise(p)
+    d = F.when(F.col("weekday") < 5, "weekday").when(F.col("weekday") == 5, "saturday").otherwise("sunday")
+    return df.withColumn("day_type", d).withColumn("period", p)
+
+
+_POOL_SCHEMA = [("p50", T.DoubleType()), ("mad", T.DoubleType()), ("n", T.LongType())]
+
+
+def pooled_delays(obs: DataFrame, keys: list[str], prefix: str) -> DataFrame:
+    """Median, MAD and count of the delays of each group (transit_core formulas)."""
+    def fn(pdf):
+        d = [int(x) for x in pdf["delay_s"].dropna()]
+        row = {k: pdf[k].iloc[0] for k in keys}
+        row.update({f"{prefix}_p50": float(percentile(d, 50)), f"{prefix}_mad": float(median_absolute_deviation(d)),
+                    f"{prefix}_n": len(d)})
+        return pd.DataFrame([row])
+    schema = T.StructType([obs.schema[k] for k in keys] + [T.StructField(f"{prefix}_{n}", t) for n, t in _POOL_SCHEMA])
+    served = obs.where((F.col("schedule_relationship") == "SCHEDULED") & F.col("delay_s").isNotNull())
+    return served.groupBy(*keys).applyInPandas(fn, schema)
+
+
+def attach_anomaly_reference(baselines: DataFrame, obs: DataFrame) -> DataFrame:
+    """Fill each Baselines row's anomaly_* fields: the first level with >= MIN_BASELINE_SAMPLES."""
+    obs = with_buckets(obs)
+    l2 = pooled_delays(obs, ["route_id", "stop_id", "day_type", "hour"], "l2")
+    l3 = pooled_delays(obs, ["route_id", "stop_id", "day_type", "period"], "l3")
+    b = (with_buckets(baselines)
+         .join(l2, ["route_id", "stop_id", "day_type", "hour"], "left")
+         .join(l3, ["route_id", "stop_id", "day_type", "period"], "left"))
+    cell = (F.col("sample_count") >= MIN_BASELINE_SAMPLES) & F.col("mad_delay_s").isNotNull()
+    lv2, lv3 = F.col("l2_n") >= MIN_BASELINE_SAMPLES, F.col("l3_n") >= MIN_BASELINE_SAMPLES
+
+    def pick(own, a, c):
+        return F.when(cell, F.col(own)).when(lv2, F.col(a)).when(lv3, F.col(c))
+
+    b = (b.withColumn("anomaly_p50_s", pick("p50_delay_s", "l2_p50", "l3_p50").cast("double"))
+          .withColumn("anomaly_mad_s", pick("mad_delay_s", "l2_mad", "l3_mad").cast("double"))
+          .withColumn("anomaly_sample_count", pick("sample_count", "l2_n", "l3_n").cast("long"))
+          .withColumn("anomaly_scope", F.when(cell, "cell").when(lv2, "day_type_hour").when(lv3, "day_type_period")))
+    return b.select(*[f.name for f in dataclasses.fields(Baseline)])
+
+
 def read_curated(spark: SparkSession, lake: str, name: str, schema: T.StructType) -> DataFrame:
     root = f"{lake.rstrip('/')}/curated/{name}"
     if lake.startswith("s3a://"):
@@ -332,11 +382,13 @@ def _records_frame(records: list[Any], cls: type, json_fields: tuple[str, ...] =
     return df
 
 
-def aggregate(spark: SparkSession, lake: str, now: int) -> dict[str, tuple[DataFrame, type, tuple[str, ...]]]:
+def aggregate(spark: SparkSession, lake: str, now: int,
+              window_days: int = BASELINE_DAYS) -> dict[str, tuple[DataFrame, type, tuple[str, ...]]]:
     """DataFrames of DynamoDB records per table: {table: (df, record class, JSON-encoded fields)}."""
     computed_at = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    WINDOW_LABEL = f"last {window_days} days"  # noqa: N806 (shadows the module default)
     obs = read_curated(spark, lake, "stop_observations", OBS_SCHEMA).where(
-        F.col("scheduled_arrival") >= now - BASELINE_DAYS * 86400).dropDuplicates(
+        F.col("scheduled_arrival") >= now - window_days * 86400).dropDuplicates(
         ["trip_id", "start_date", "stop_sequence"]).cache()
 
     def baseline_fn(pdf):
@@ -367,7 +419,8 @@ def aggregate(spark: SparkSession, lake: str, now: int) -> dict[str, tuple[DataF
         ("route_id", T.StringType()), ("direction_id", T.IntegerType()), ("from_stop_id", T.StringType()),
         ("to_stop_id", T.StringType()), ("weekday", T.IntegerType()), ("hour", T.IntegerType()),
         ("delay_change_s", T.LongType())]])
-    baselines = obs.groupBy("route_id", "stop_id", "weekday", "hour").applyInPandas(baseline_fn, _record_schema(Baseline))
+    baselines = attach_anomaly_reference(
+        obs.groupBy("route_id", "stop_id", "weekday", "hour").applyInPandas(baseline_fn, _record_schema(Baseline)), obs)
     deltas = obs.groupBy("trip_id", "start_date").applyInPandas(deltas_fn, delta_schema)
     segments = deltas.groupBy("route_id", "direction_id", "from_stop_id", "to_stop_id", "weekday", "hour").applyInPandas(
         segment_fn, _record_schema(SegmentDelay))
@@ -375,7 +428,7 @@ def aggregate(spark: SparkSession, lake: str, now: int) -> dict[str, tuple[DataF
         route_fn, _record_schema(RouteSummary))
 
     occ = read_curated(spark, lake, "vehicle_occupancy", OCC_SCHEMA).where(
-        F.col("timestamp") >= now - BASELINE_DAYS * 86400)
+        F.col("timestamp") >= now - window_days * 86400)
 
     def crowding_fn(pdf):
         r0 = pdf.iloc[0]
@@ -454,6 +507,10 @@ def main() -> None:
     parser.add_argument("--hour", help="UTC hour to curate, e.g. 2026-10-22T03 (default: previous hour)")
     parser.add_argument("--writer", choices=["spark", "pyarrow"], default="spark")
     parser.add_argument("--dry-run", action="store_true", help="aggregate: count records, don't write DynamoDB")
+    parser.add_argument("--window-days", type=int, default=BASELINE_DAYS, help="aggregate: history window (default 56)")
+    parser.add_argument("--driver-writes", action="store_true",
+                        help="aggregate: collect records and write DynamoDB from the driver (small local runs; "
+                             "on Windows, workers writing from foreachPartition time out)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     spark = get_spark()
@@ -465,8 +522,12 @@ def main() -> None:
         log.info("curated %s: %s", datetime.fromtimestamp(hour, timezone.utc).strftime("%Y-%m-%dT%H"), counts)
     else:
         now = int(datetime.now(timezone.utc).timestamp())
-        for table, (df, cls, json_fields) in aggregate(spark, args.lake, now).items():
-            n = df.count() if args.dry_run else write_dynamo(df, table, cls, json_fields)
+        driver_db = None
+        if args.driver_writes and not args.dry_run:
+            from transit_core.dynamo import Dynamo
+            driver_db = Dynamo()
+        for table, (df, cls, json_fields) in aggregate(spark, args.lake, now, args.window_days).items():
+            n = df.count() if args.dry_run else write_dynamo(df, table, cls, json_fields, dynamo=driver_db)
             log.info("%s: %d records%s", table, n, " (dry run)" if args.dry_run else "")
     spark.stop()
 

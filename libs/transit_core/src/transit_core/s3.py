@@ -7,7 +7,7 @@ raw/feed=<trip_updates|vehicle_positions|i3>/date=YYYY-MM-DD/hour=HH/<first>-<la
   {"feed": "trip_updates", "fetched_at": 1792028247, "payload_b64": "<raw response bytes>"}
   Spark reads gzipped JSON Lines natively (spark.read.json), and ~10-minute batches avoid
   the small-files problem; the payload is the unchanged response (protobuf or i3 JSON).
-- Objects are immutable; S3 lifecycle rules delete raw/ after 3 days.
+- Objects are immutable; S3 lifecycle rules delete raw/ after 2 days.
 """
 
 from __future__ import annotations
