@@ -1,11 +1,12 @@
 import json
+import os
 
 import boto3
 import pytest
 from google.transit import gtfs_realtime_pb2
 from moto import mock_aws
 
-from stm_poller.poller import URLS, Config, DailyQuota, LocalSink, Poller, S3Sink
+from stm_poller.poller import URLS, Config, DailyQuota, LocalSink, Poller, S3Sink, make_sink
 from transit_core.s3 import RawSnapshot, decode_batch, read_batch
 
 T0 = 1_792_028_247  # 2026-10-14 21:37 Montreal
@@ -278,3 +279,29 @@ def test_both_sink_with_s3_interval_keeps_local_writes_immediate(tmp_path, monke
         assert "Contents" not in boto3.client("s3").list_objects_v2(Bucket="lake")
         sink.close()
         assert boto3.client("s3").list_objects_v2(Bucket="lake")["KeyCount"] == 1
+
+
+def test_local_batches_older_than_max_age_are_pruned(tmp_path):
+    local = LocalSink(str(tmp_path / "live"))
+    old = local.write([RawSnapshot("i3", T0, b"{}")])
+    new = local.write([RawSnapshot("i3", T0 + 7200, b"{}")])
+    os.utime(tmp_path / "live" / old, (T0, T0))
+    os.utime(tmp_path / "live" / new, (T0 + 7200, T0 + 7200))
+    assert local.prune(3600, now=T0 + 7200) == 1
+    assert [f.name for f in (tmp_path / "live").rglob("*.jsonl.gz")] == [new.rsplit("/", 1)[1]]
+    assert not (tmp_path / "live" / old).parent.exists()  # its emptied hour folder too
+
+
+def test_writing_prunes_only_when_a_max_age_is_set(tmp_path):
+    for root, max_age, kept in (("keep", None, 2), ("prune", 3600, 1)):
+        local = LocalSink(str(tmp_path / root), max_age)
+        old = local.write([RawSnapshot("i3", T0, b"{}")])
+        os.utime(tmp_path / root / old, (0, 0))  # far older than an hour
+        local.write([RawSnapshot("i3", T0 + 60, b"{}")])
+        assert len(list((tmp_path / root).rglob("*.jsonl.gz"))) == kept
+
+
+def test_both_sink_passes_the_max_age_to_the_local_copy(tmp_path):
+    tee = make_sink(Config(api_key="k", sink="both", s3_bucket="lake", local_dir=str(tmp_path),
+                           local_max_age_s=3600))
+    assert tee.sinks[0].max_age_s == 3600

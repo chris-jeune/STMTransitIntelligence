@@ -155,6 +155,9 @@ def stream(raw_dir: str, checkpoint: str, layer: SpeedLayer, trigger: str = "5 m
     import base64
 
     spark = get_spark("streaming_job")
+    # the poller prunes old local batches (LOCAL_MAX_AGE_S): one listed but pruned before it is read must
+    # not fail the micro-batch
+    spark.conf.set("spark.sql.files.ignoreMissingFiles", "true")
     raw = (spark.readStream.schema(RAW_SCHEMA).option("cleanSource", "delete")  # S3 keeps the history
            .json(f"{Path(raw_dir).resolve().as_uri()}/raw/*/*/*/*.jsonl.gz"))
 

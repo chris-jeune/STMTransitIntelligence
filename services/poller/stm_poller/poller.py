@@ -11,9 +11,11 @@
   and written with transit_core.s3 to S3 or, for local development, to a directory with the same
   key layout. A failed write keeps the batch and retries on the next flush.
 - SINK=both writes each batch to LOCAL_DIR (read by the streaming job) and buffers it for S3, which
-  gets one object per feed every S3_BATCH_SECONDS (default BATCH_SECONDS; 1800 on EC2). A batch of up
+  gets one object per feed every S3_BATCH_SECONDS (default BATCH_SECONDS, which EC2 uses). A batch of up
   to an hour still lands in the hour partition of its first snapshot, which curate's 70-minute
-  look-back covers; curate must run after the last upload of its hour (:35 past the hour at 1800 s).
+  look-back covers; curate must run after the last upload of its hour (e.g. :35 past the hour at 1800 s).
+  LOCAL_MAX_AGE_S (3600 on EC2) prunes older local batches: the stream deletes what it processed, but
+  while spark-streaming is down the folder would grow ~1.2 GB/day until the instance's disk is full.
 """
 
 from __future__ import annotations
@@ -56,6 +58,7 @@ class Config:
     i3_offset_s: int = 60  # poll i3 this long after each 15-min boundary (when STM refreshes it)
     batch_seconds: int = 60
     s3_batch_seconds: int | None = None  # SINK=both: S3 upload interval (None = batch_seconds)
+    local_max_age_s: int | None = None  # SINK=both: prune local batches older than this (None = keep)
     daily_cap: int = 9500
     state_path: str = "poller_state.json"
     timeout_s: int = 20
@@ -76,6 +79,7 @@ class Config:
             i3_interval_s=int(env("I3_INTERVAL_S", 900)), i3_offset_s=int(env("I3_OFFSET_S", 60)),
             batch_seconds=int(env("BATCH_SECONDS", 60)),
             s3_batch_seconds=int(env("S3_BATCH_SECONDS")) if env("S3_BATCH_SECONDS") else None,
+            local_max_age_s=int(env("LOCAL_MAX_AGE_S")) if env("LOCAL_MAX_AGE_S") else None,
             daily_cap=int(env("DAILY_CAP", 9500)), state_path=env("STATE_PATH", "poller_state.json"),
         )
 
@@ -124,8 +128,8 @@ class DailyQuota:
 class LocalSink:
     """Writes batches under a directory with the S3 key layout (for development and Spark local)."""
 
-    def __init__(self, root: str):
-        self.root = Path(root)
+    def __init__(self, root: str, max_age_s: float | None = None):
+        self.root, self.max_age_s = Path(root), max_age_s
 
     def write(self, snapshots: list[RawSnapshot]) -> str:
         key = raw_key(snapshots[0].feed, snapshots)
@@ -134,7 +138,25 @@ class LocalSink:
         tmp = path.with_name(path.name + ".tmp")  # write then rename: a reader never sees half a file
         tmp.write_bytes(encode_batch(snapshots))
         os.replace(tmp, path)
+        if self.max_age_s is not None:
+            try:
+                self.prune(self.max_age_s)
+            except OSError as e:  # the batch is written; pruning again next time is enough
+                log.warning("pruning %s failed: %s", self.root, e)
         return key
+
+    def prune(self, max_age_s: float, now: float | None = None) -> int:
+        """Delete batches older than max_age_s (file mtime) and the hour folders they leave empty."""
+        cutoff = (time.time() if now is None else now) - max_age_s
+        removed = 0
+        for f in (self.root / "raw").rglob("*.jsonl.gz"):
+            if f.stat().st_mtime < cutoff:
+                f.unlink(missing_ok=True)
+                removed += 1
+        for d in sorted((self.root / "raw").rglob("*"), key=lambda p: len(p.parts), reverse=True):
+            if d.is_dir() and not any(d.iterdir()):
+                d.rmdir()
+        return removed
 
 
 class S3Sink:
@@ -346,5 +368,5 @@ def make_sink(config: Config) -> Any:
         if config.sink == "s3":
             return s3
         slow = config.s3_batch_seconds and config.s3_batch_seconds > config.batch_seconds
-        return TeeSink(LocalSink(config.local_dir), SlowSink(s3, config.s3_batch_seconds) if slow else s3)
+        return TeeSink(LocalSink(config.local_dir, config.local_max_age_s), SlowSink(s3, config.s3_batch_seconds) if slow else s3)
     return LocalSink(config.local_dir)
