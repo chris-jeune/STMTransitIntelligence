@@ -1,4 +1,9 @@
-"""Speed layer: Spark Structured Streaming over raw/ (1-minute trigger, checkpointed).
+"""Speed layer: Spark Structured Streaming over a local copy of raw/ (5-minute trigger, local checkpoint).
+
+The poller writes every batch to S3 (history) and to a local folder on the same machine (SINK=both).
+The stream reads only the local copy and keeps its checkpoint on local disk: a file stream lists its
+whole source tree on every trigger and writes several checkpoint files per batch, which on S3 cost
+~4 M requests (~$25) a day at a 1-minute trigger. Processed local files are deleted (cleanSource).
 
 Each micro-batch holds the raw batches the poller wrote since the previous trigger. foreachBatch
 hands their snapshots to SpeedLayer.process (plain Python, testable without Spark):
@@ -8,7 +13,8 @@ hands their snapshots to SpeedLayer.process (plain Python, testable without Spar
 The checkpoint gives exactly-once input; DynamoDB puts are idempotent (same key, same item), so a
 replayed micro-batch rewrites the same rows.
 
-    python spark/streaming/streaming_job.py stream --lake s3a://<bucket> --checkpoint s3a://<bucket>/checkpoints/speed
+    python spark/streaming/streaming_job.py stream --lake s3a://<bucket> --raw /opt/stm/raw-local \\
+        --checkpoint /opt/stm/spark-checkpoints/speed
     python spark/streaming/streaming_job.py replay --lake data [--dry-run]   # local lake, no Spark
 """
 
@@ -139,14 +145,18 @@ class SpeedLayer:
 
 # --- Spark Structured Streaming --------------------------------------------------------------------
 
-def stream(lake: str, checkpoint: str, layer: SpeedLayer, trigger: str = "1 minute") -> Any:
+def stream(raw_dir: str, checkpoint: str, layer: SpeedLayer, trigger: str = "5 minutes") -> Any:
+    """raw_dir: the local folder the poller mirrors raw batches into (its LOCAL_DIR)."""
+    if any(p.startswith(("s3a://", "s3://")) for p in (raw_dir, checkpoint)):
+        raise ValueError("stream source and checkpoint must be local paths, not S3 (request cost)")
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "batch"))
     from batch_job import RAW_SCHEMA, get_spark
     from pyspark.sql import functions as F
     import base64
 
     spark = get_spark("streaming_job")
-    raw = spark.readStream.schema(RAW_SCHEMA).json(f"{lake.rstrip('/')}/raw/*/*/*/*.jsonl.gz")
+    raw = (spark.readStream.schema(RAW_SCHEMA).option("cleanSource", "delete")  # S3 keeps the history
+           .json(f"{Path(raw_dir).resolve().as_uri()}/raw/*/*/*/*.jsonl.gz"))
 
     def handle(df, batch_id):
         # SpeedLayer.process only uses the newest snapshot per feed, so reduce in Spark and
@@ -187,7 +197,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("mode", choices=["stream", "replay"])
     parser.add_argument("--lake", required=True)
-    parser.add_argument("--checkpoint", help="stream: checkpoint location (S3 or local)")
+    parser.add_argument("--raw", help="stream: local folder the poller mirrors raw/ into (SINK=both, LOCAL_DIR)")
+    parser.add_argument("--checkpoint", help="stream: local checkpoint folder")
+    parser.add_argument("--trigger", default="5 minutes", help="stream: micro-batch interval (default 5 minutes)")
     parser.add_argument("--dry-run", action="store_true", help="replay: compute, don't write DynamoDB")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -199,9 +211,9 @@ def main() -> None:
     if args.mode == "replay":
         print(replay(args.lake, layer))
     else:
-        if not args.checkpoint:
-            parser.error("stream needs --checkpoint")
-        stream(args.lake, args.checkpoint, layer).awaitTermination()
+        if not args.raw or not args.checkpoint:
+            parser.error("stream needs --raw and --checkpoint (local paths)")
+        stream(args.raw, args.checkpoint, layer, args.trigger).awaitTermination()
 
 
 if __name__ == "__main__":

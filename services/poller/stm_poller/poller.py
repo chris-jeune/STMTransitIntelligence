@@ -7,7 +7,7 @@
 - Quota: daily counter (Montreal date) with a safety cap, persisted so restarts don't reset it.
   HTTP 429 (STM's global limit) -> back off 30, 60, 120 s. HTTP 400 (our own quota exhausted) -> stop
   and probe once an hour (STM's reset time is unknown, so it is detected rather than assumed).
-- Snapshots are batched per feed (BATCH_SECONDS, default 60 s so the 1-min streaming job stays fresh)
+- Snapshots are batched per feed (BATCH_SECONDS, default 60 s)
   and written with transit_core.s3 to S3 or, for local development, to a directory with the same
   key layout. A failed write keeps the batch and retries on the next flush.
 """
@@ -44,7 +44,7 @@ EXHAUSTED_PROBE_S = 3600
 @dataclass
 class Config:
     api_key: str
-    sink: str = "local"  # local | s3
+    sink: str = "local"  # local | s3 | both
     local_dir: str = "data"
     s3_bucket: str | None = None
     rt_interval_s: int = 30
@@ -125,19 +125,28 @@ class LocalSink:
         key = raw_key(snapshots[0].feed, snapshots)
         path = self.root / key
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(encode_batch(snapshots))
+        tmp = path.with_name(path.name + ".tmp")  # write then rename: a reader never sees half a file
+        tmp.write_bytes(encode_batch(snapshots))
+        os.replace(tmp, path)
         return key
 
 
 class S3Sink:
     def __init__(self, bucket: str, s3: Any = None):
-        if s3 is None:
-            import boto3
-            s3 = boto3.client("s3")
-        self.bucket, self.s3 = bucket, s3
+        self.bucket, self.s3, self.own_client = bucket, s3, s3 is None
 
     def write(self, snapshots: list[RawSnapshot]) -> str:
-        return upload_batch(self.s3, self.bucket, snapshots)
+        if self.s3 is None:
+            import boto3
+            self.s3 = boto3.client("s3")
+        try:
+            return upload_batch(self.s3, self.bucket, snapshots)
+        except Exception:
+            if self.own_client:
+                # a client keeps the credentials it started with: after an expired session is renewed
+                # (aws login), only a new client picks up the new ones
+                self.s3 = None
+            raise
 
 
 @dataclass
@@ -272,9 +281,21 @@ class Poller:
                      self.quota.used, self.stats.stored, self.stats.unchanged, self.stats.errors)
 
 
+class TeeSink:
+    """Writes every batch to several sinks (e.g. S3 for history plus a local lake for laptop jobs).
+    A failure in any of them fails the write, so the batch is kept and retried everywhere."""
+
+    def __init__(self, *sinks: Any):
+        self.sinks = sinks
+
+    def write(self, snapshots: list[RawSnapshot]) -> str:
+        return [s.write(snapshots) for s in self.sinks][0]
+
+
 def make_sink(config: Config) -> Any:
-    if config.sink == "s3":
+    if config.sink in ("s3", "both"):
         if not config.s3_bucket:
-            raise RuntimeError("SINK=s3 needs S3_BUCKET")
-        return S3Sink(config.s3_bucket)
+            raise RuntimeError(f"SINK={config.sink} needs S3_BUCKET")
+        s3 = S3Sink(config.s3_bucket)
+        return TeeSink(s3, LocalSink(config.local_dir)) if config.sink == "both" else s3
     return LocalSink(config.local_dir)

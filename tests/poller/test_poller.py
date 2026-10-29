@@ -6,7 +6,7 @@ from google.transit import gtfs_realtime_pb2
 from moto import mock_aws
 
 from stm_poller.poller import URLS, Config, DailyQuota, LocalSink, Poller, S3Sink
-from transit_core.s3 import decode_batch, read_batch
+from transit_core.s3 import RawSnapshot, decode_batch, read_batch
 
 T0 = 1_792_028_247  # 2026-10-14 21:37 Montreal
 
@@ -216,3 +216,18 @@ def test_i3_polls_align_to_one_minute_after_each_quarter_hour(tmp_path):
     assert i3_times[0] == T0  # right away at start-up
     assert all(t % 900 in range(60, 90) for t in i3_times[1:])  # then 60-90 s after :00/:15/:30/:45
     assert len(i3_times) == 5
+
+
+def test_both_sink_writes_s3_and_local(tmp_path, monkeypatch):
+    from stm_poller.poller import TeeSink, make_sink
+    for k, v in {"AWS_ACCESS_KEY_ID": "t", "AWS_SECRET_ACCESS_KEY": "t", "AWS_DEFAULT_REGION": "ca-central-1"}.items():
+        monkeypatch.setenv(k, v)
+    with mock_aws():
+        boto3.client("s3").create_bucket(Bucket="lake", CreateBucketConfiguration={"LocationConstraint": "ca-central-1"})
+        sink = make_sink(Config(api_key="k", sink="both", s3_bucket="lake", local_dir=str(tmp_path)))
+        assert isinstance(sink, TeeSink)
+        key = sink.write([RawSnapshot("i3", T0, b"{}")])
+        assert (tmp_path / key).exists()
+        assert boto3.client("s3").list_objects_v2(Bucket="lake")["Contents"][0]["Key"] == key
+    with pytest.raises(RuntimeError):
+        make_sink(Config(api_key="k", sink="both"))

@@ -5,7 +5,8 @@ autonumber
 participant "Poller" as P
 participant "STM API" as STM
 database "S3" as S3
-participant "Spark Streaming\n(1-min trigger)" as SS
+participant "Local disk\n(EC2)" as LD
+participant "Spark Streaming\n(5-min trigger)" as SS
 participant "PySpark Batch\n(hourly)" as SB
 database "DynamoDB" as DDB
 
@@ -21,12 +22,13 @@ loop trip updates + vehicle positions every 30 s, i3 every 15 min
     P -> P : pause all feeds until next day
   end
 end
-loop every ~10 min
+loop every 60 s
   P -> S3 : put batch raw/feed=…/date=…/hour=…/ (retention 2 days)
+  P -> LD : same batch (local copy)
 end
 
-loop every 1 min
-  SS -> S3 : read new snapshots (checkpointed)
+loop every 5 min
+  SS -> LD : read new snapshots (local checkpoint), delete processed
   SS -> SS : parse, join schedule, compute delay
   SS -> DDB : get Baselines for affected routes
   SS -> SS : flag delays far from baseline

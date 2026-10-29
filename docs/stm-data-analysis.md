@@ -149,7 +149,7 @@ The data exists only to compute the service's metrics, so each level is kept onl
 
 **Accepted trade-off:** after the bronze period, old history can't be reprocessed from scratch if a parser bug is found.
 
-**Result:** ~3.6 GB of raw data at any time, within S3's 5 GB free tier. 60-s batches (chosen so the 1-minute streaming job sees fresh data) mean ~130k PUTs/month, about $0.70/month; base64 costs ~30% storage over plain gzip but lets Spark read batches natively as JSON Lines.
+**Result:** ~2.4 GB of raw data at any time, within S3's 5 GB free tier. 60-s batches (the streaming job reads a local copy every 5 minutes) mean ~130k PUTs/month, about $0.70/month; base64 costs ~30% storage over plain gzip but lets Spark read batches natively as JSON Lines.
 
 ### D10. Live state uses vehicle positions, with a freshness filter
 `LiveState` ignores positions **older than 2 minutes** (maximum observed age 534 s).

@@ -6,9 +6,10 @@ Polls STM and lands raw snapshots in S3. Nothing else. Code: `stm_poller/poller.
   1 min after each quarter hour, when STM refreshes it (measured) (~5,860 requests/day of 10,000)
 - Skips unchanged snapshots (protobuf `header.timestamp`; i3 `transit_core.i3.content_hash`, which ignores
   the header)
-- Writes one batch per feed every `BATCH_SECONDS` (default **60 s**, so the 1-minute streaming job stays
-  fresh) with `transit_core.s3`: `raw/feed=<feed>/date=YYYY-MM-DD/hour=HH/<first>-<last>.jsonl.gz` (UTC).
-  A failed write keeps the batch and retries.
+- Writes one batch per feed every `BATCH_SECONDS` (default **60 s**) with `transit_core.s3`: `raw/feed=<feed>/date=YYYY-MM-DD/hour=HH/<first>-<last>.jsonl.gz` (UTC).
+  A failed write keeps the batch and retries. `SINK=local | s3 | both`; on EC2 `both` also writes each batch
+  to `LOCAL_DIR`, which the streaming job reads (a stream on S3 costs ~$25/day in requests). Local files are
+  written to `.tmp` and renamed, so a reader never sees half a file.
 - Daily request counter (Montreal date) with a safety cap, saved in `STATE_PATH` so restarts don't reset it.
   HTTP 429 → back off 30 / 60 / 120 s. HTTP 400 (our quota exhausted) → stop and probe once an hour
   (STM's reset time is unknown).
