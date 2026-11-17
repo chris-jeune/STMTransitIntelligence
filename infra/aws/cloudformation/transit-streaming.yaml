@@ -43,7 +43,7 @@ Resources:
                 Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload, s3:ListMultipartUploadParts]
                 Resource: !Sub arn:${AWS::Partition}:s3:::${DataBucketName}/*
               - Effect: Allow
-                Action: [dynamodb:PutItem, dynamodb:BatchWriteItem, dynamodb:UpdateItem, dynamodb:GetItem, dynamodb:Query, dynamodb:DescribeTable]
+                Action: [dynamodb:PutItem, dynamodb:BatchWriteItem, dynamodb:UpdateItem, dynamodb:GetItem, dynamodb:Query, dynamodb:Scan, dynamodb:DescribeTable]
                 Resource: !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/transit-*
               - Effect: Allow
                 Action: [ssm:GetParameter, ssm:GetParameters]
@@ -98,7 +98,7 @@ Resources:
           dnf install -y docker
           systemctl enable --now docker
           systemctl enable --now amazon-ssm-agent
-          mkdir -p /usr/local/lib/docker/cli-plugins /opt/stm
+          mkdir -p /usr/local/lib/docker/cli-plugins /opt/stm /opt/stm/raw-local /opt/stm/spark-checkpoints
           curl -fsSL --retry 3 https://github.com/docker/compose/releases/download/v2.29.7/docker-compose-linux-x86_64 -o /usr/local/lib/docker/cli-plugins/docker-compose
           chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
           cat > /opt/stm/compose.yaml <<'COMPOSE'
@@ -114,23 +114,34 @@ Resources:
               environment:
                 AWS_DEFAULT_REGION: ${AWS::Region}
                 AWS_EC2_METADATA_DISABLED: 'false'
-                SINK: s3
+                # S3 for history and the batch jobs, plus a local copy that spark-streaming reads
+                # (a file stream on S3 cost ~$25/day in LIST/checkpoint requests)
+                SINK: both
+                LOCAL_DIR: /opt/stm/raw-local
+                LOCAL_MAX_AGE_S: '3600'
+                STATE_PATH: /opt/stm/poller_state.json
                 S3_BUCKET: ${DataBucketName}
                 STM_API_KEY_PARAM: /transit/stm/api_key
+              volumes:
+                - /opt/stm:/opt/stm
             spark-streaming:
               image: ${SparkRepositoryUri}:${ImageTag}
               restart: unless-stopped
               logging: *logging
-              command: [python, spark/streaming/streaming_job.py, stream, --lake, 's3a://${DataBucketName}', --checkpoint, 's3a://${DataBucketName}/checkpoints/speed']
+              command: [python, spark/streaming/streaming_job.py, stream, --lake, 's3a://${DataBucketName}', --raw, /opt/stm/raw-local, --checkpoint, /opt/stm/spark-checkpoints/speed]
               environment:
                 AWS_DEFAULT_REGION: ${AWS::Region}
                 AWS_EC2_METADATA_DISABLED: 'false'
+                TABLE_PREFIX: transit-
+              volumes:
+                - /opt/stm:/opt/stm
             spark-batch:
               image: ${SparkRepositoryUri}:${ImageTag}
               profiles: [jobs]
               command: [python, spark/batch/batch_job.py, curate, --lake, 's3a://${DataBucketName}']
               environment:
                 AWS_DEFAULT_REGION: ${AWS::Region}
+                TABLE_PREFIX: transit-
             static-gtfs:
               image: ${SparkRepositoryUri}:${ImageTag}
               profiles: [jobs]
