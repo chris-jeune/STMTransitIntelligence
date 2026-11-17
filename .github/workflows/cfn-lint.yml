@@ -1,0 +1,22 @@
+name: CloudFormation Lint
+on:
+  pull_request:
+    branches: [main]
+    paths: ['infra/aws/cloudformation/**', '.github/workflows/cfn-lint.yml']
+  push:
+    branches: [main]
+    paths: ['infra/aws/cloudformation/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install cfn-lint
+      - run: cfn-lint infra/aws/cloudformation/*.yaml --non-zero-exit-code error
