@@ -1,0 +1,303 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: STM Transit Intelligence shared networking and storage
+Resources:
+  TransitVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+      - Key: Name
+        Value: transit-vpc
+      - Key: Project
+        Value: STMTransitIntelligence
+      - Key: Version
+        Value: shared
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId:
+        Ref: TransitVPC
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: us-east-2a
+      MapPublicIpOnLaunch: false
+      Tags:
+      - Key: Name
+        Value: transit-public-subnet
+      - Key: Project
+        Value: STMTransitIntelligence
+      - Key: Version
+        Value: shared
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+      - Key: Name
+        Value: transit-igw
+      - Key: Project
+        Value: STMTransitIntelligence
+      - Key: Version
+        Value: shared
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId:
+        Ref: TransitVPC
+      InternetGatewayId:
+        Ref: InternetGateway
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId:
+        Ref: TransitVPC
+      Tags:
+      - Key: Name
+        Value: transit-public-rt
+      - Key: Project
+        Value: STMTransitIntelligence
+      - Key: Version
+        Value: shared
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId:
+        Ref: PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId:
+        Ref: InternetGateway
+    DependsOn: InternetGatewayAttachment
+  PublicSubnetRouteAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId:
+        Ref: PublicSubnet
+      RouteTableId:
+        Ref: PublicRouteTable
+  LiveStateTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: transit-LiveState
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: route_id
+        AttributeType: S
+      - AttributeName: vehicle_id
+        AttributeType: S
+      KeySchema:
+      - AttributeName: route_id
+        KeyType: HASH
+      - AttributeName: vehicle_id
+        KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      Tags:
+      - Key: Project
+        Value: STMTransitIntelligence
+      - Key: Version
+        Value: shared
+  BaselinesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: transit-Baselines
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: route_id
+        AttributeType: S
+      - AttributeName: sk
+        AttributeType: S
+      KeySchema:
+      - AttributeName: route_id
+        KeyType: HASH
+      - AttributeName: sk
+        KeyType: RANGE
+      Tags:
+      - Key: Project
+        Value: STMTransitIntelligence
+      - Key: Version
+        Value: shared
+  SegmentDelaysTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: transit-SegmentDelays
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: route_id
+        AttributeType: S
+      - AttributeName: sk
+        AttributeType: S
+      KeySchema:
+      - AttributeName: route_id
+        KeyType: HASH
+      - AttributeName: sk
+        KeyType: RANGE
+      Tags:
+      - Key: Project
+        Value: STMTransitIntelligence
+      - Key: Version
+        Value: shared
+  CrowdingTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: transit-Crowding
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: route_id
+        AttributeType: S
+      - AttributeName: sk
+        AttributeType: S
+      KeySchema:
+      - AttributeName: route_id
+        KeyType: HASH
+      - AttributeName: sk
+        KeyType: RANGE
+      Tags:
+      - Key: Project
+        Value: STMTransitIntelligence
+      - Key: Version
+        Value: shared
+  PredictionAccuracyTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: transit-PredictionAccuracy
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: route_id
+        AttributeType: S
+      - AttributeName: horizon
+        AttributeType: S
+      KeySchema:
+      - AttributeName: route_id
+        KeyType: HASH
+      - AttributeName: horizon
+        KeyType: RANGE
+      Tags:
+      - Key: Project
+        Value: STMTransitIntelligence
+      - Key: Version
+        Value: shared
+  AnomaliesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: transit-Anomalies
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: route_id
+        AttributeType: S
+      - AttributeName: sk
+        AttributeType: S
+      KeySchema:
+      - AttributeName: route_id
+        KeyType: HASH
+      - AttributeName: sk
+        KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      Tags:
+      - Key: Project
+        Value: STMTransitIntelligence
+      - Key: Version
+        Value: shared
+  RouteSummaryTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: transit-RouteSummary
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: route_id
+        AttributeType: S
+      KeySchema:
+      - AttributeName: route_id
+        KeyType: HASH
+      Tags:
+      - Key: Project
+        Value: STMTransitIntelligence
+      - Key: Version
+        Value: shared
+  AlertsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: transit-Alerts
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: route_short_name
+        AttributeType: S
+      - AttributeName: alert_key
+        AttributeType: S
+      KeySchema:
+      - AttributeName: route_short_name
+        KeyType: HASH
+      - AttributeName: alert_key
+        KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      Tags:
+      - Key: Project
+        Value: STMTransitIntelligence
+      - Key: Version
+        Value: shared
+  RequestLogTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: transit-RequestLog
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: request_id
+        AttributeType: S
+      KeySchema:
+      - AttributeName: request_id
+        KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      Tags:
+      - Key: Project
+        Value: STMTransitIntelligence
+      - Key: Version
+        Value: shared
+  DataBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName:
+        Fn::Sub: transit-data-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+        - ServerSideEncryptionByDefault:
+            SSEAlgorithm: AES256
+      Tags:
+      - Key: Project
+        Value: STMTransitIntelligence
+      - Key: Version
+        Value: shared
+Outputs:
+  DataBucketName:
+    Value:
+      Ref: DataBucket
+  TablePrefix:
+    Value: transit-
+  VpcId:
+    Value:
+      Ref: TransitVPC
+    Export:
+      Name:
+        Fn::Sub: ${AWS::StackName}-VpcId
+  PublicSubnetId:
+    Value:
+      Ref: PublicSubnet
+    Export:
+      Name:
+        Fn::Sub: ${AWS::StackName}-PublicSubnetId
+  PublicRouteTableId:
+    Value:
+      Ref: PublicRouteTable
+    Export:
+      Name:
+        Fn::Sub: ${AWS::StackName}-PublicRouteTableId

@@ -1,0 +1,96 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: STM Transit Intelligence private container repositories
+Resources:
+  PollerRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: transit-poller
+      EncryptionConfiguration:
+        EncryptionType: AES256
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      ImageTagMutability: MUTABLE
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules": [{"rulePriority": 1, "description": "Retain
+          latest 10 images", "selection": {"tagStatus": "any", "countType": "imageCountMoreThan",
+          "countNumber": 10}, "action": {"type": "expire"}}]}'
+      Tags:
+      - Key: Project
+        Value: STMTransitIntelligence
+      - Key: Version
+        Value: shared
+  SparkRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: transit-spark
+      EncryptionConfiguration:
+        EncryptionType: AES256
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      ImageTagMutability: MUTABLE
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules": [{"rulePriority": 1, "description": "Retain
+          latest 10 images", "selection": {"tagStatus": "any", "countType": "imageCountMoreThan",
+          "countNumber": 10}, "action": {"type": "expire"}}]}'
+      Tags:
+      - Key: Project
+        Value: STMTransitIntelligence
+      - Key: Version
+        Value: shared
+  ApiV1Repository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: transit-api-v1
+      EncryptionConfiguration:
+        EncryptionType: AES256
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      ImageTagMutability: MUTABLE
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules": [{"rulePriority": 1, "description": "Retain
+          latest 10 images", "selection": {"tagStatus": "any", "countType": "imageCountMoreThan",
+          "countNumber": 10}, "action": {"type": "expire"}}]}'
+      Tags:
+      - Key: Project
+        Value: STMTransitIntelligence
+      - Key: Version
+        Value: v1
+  ApiV2Repository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: transit-api-v2
+      EncryptionConfiguration:
+        EncryptionType: AES256
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      ImageTagMutability: MUTABLE
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules": [{"rulePriority": 1, "description": "Retain
+          latest 10 images", "selection": {"tagStatus": "any", "countType": "imageCountMoreThan",
+          "countNumber": 10}, "action": {"type": "expire"}}]}'
+      Tags:
+      - Key: Project
+        Value: STMTransitIntelligence
+      - Key: Version
+        Value: v2
+Outputs:
+  PollerRepositoryUri:
+    Value:
+      Fn::GetAtt:
+      - PollerRepository
+      - RepositoryUri
+  SparkRepositoryUri:
+    Value:
+      Fn::GetAtt:
+      - SparkRepository
+      - RepositoryUri
+  ApiV1RepositoryUri:
+    Value:
+      Fn::GetAtt:
+      - ApiV1Repository
+      - RepositoryUri
+  ApiV2RepositoryUri:
+    Value:
+      Fn::GetAtt:
+      - ApiV2Repository
+      - RepositoryUri

@@ -1,0 +1,150 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: STM poller and Spark streaming EC2 infrastructure
+Parameters:
+  SharedStackName:
+    Type: String
+    Default: transit-shared
+  DataBucketName:
+    Type: String
+  PollerRepositoryUri:
+    Type: String
+  SparkRepositoryUri:
+    Type: String
+  ImageTag:
+    Type: String
+    Default: latest
+  InstanceType:
+    Type: String
+    Default: t3.medium
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+Resources:
+  StreamingRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: TransitPipeline
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [s3:ListBucket, s3:GetBucketLocation, s3:ListBucketMultipartUploads]
+                Resource: !Sub arn:${AWS::Partition}:s3:::${DataBucketName}
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:AbortMultipartUpload, s3:ListMultipartUploadParts]
+                Resource: !Sub arn:${AWS::Partition}:s3:::${DataBucketName}/*
+              - Effect: Allow
+                Action: [dynamodb:PutItem, dynamodb:BatchWriteItem, dynamodb:UpdateItem, dynamodb:GetItem, dynamodb:Query, dynamodb:DescribeTable]
+                Resource: !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/transit-*
+              - Effect: Allow
+                Action: [ssm:GetParameter, ssm:GetParameters]
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/transit/stm/api_key
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action: [ecr:BatchCheckLayerAvailability, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/transit-poller
+                  - !Sub arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/transit-spark
+      Tags: [{Key: Project, Value: STMTransitIntelligence}, {Key: Version, Value: shared}]
+  StreamingProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref StreamingRole]
+  StreamingSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Streaming outbound access only
+      VpcId:
+        Fn::ImportValue: !Sub '${SharedStackName}-VpcId'
+      Tags: [{Key: Project, Value: STMTransitIntelligence}, {Key: Version, Value: shared}]
+  StreamingInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref StreamingProfile
+      CreditSpecification: {CPUCredits: standard}
+      MetadataOptions:
+        HttpTokens: required
+        HttpEndpoint: enabled
+        HttpPutResponseHopLimit: 2
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          AssociatePublicIpAddress: true
+          GroupSet: [!Ref StreamingSecurityGroup]
+          SubnetId:
+            Fn::ImportValue: !Sub '${SharedStackName}-PublicSubnetId'
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: {VolumeSize: 15, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}
+      PropagateTagsToVolumeOnCreation: true
+      Tags: [{Key: Name, Value: transit-streaming}, {Key: Project, Value: STMTransitIntelligence}, {Key: Version, Value: shared}]
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          export HOME=/root
+          dnf install -y docker
+          systemctl enable --now docker
+          systemctl enable --now amazon-ssm-agent
+          mkdir -p /usr/local/lib/docker/cli-plugins /opt/stm
+          curl -fsSL --retry 3 https://github.com/docker/compose/releases/download/v2.29.7/docker-compose-linux-x86_64 -o /usr/local/lib/docker/cli-plugins/docker-compose
+          chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+          cat > /opt/stm/compose.yaml <<'COMPOSE'
+          name: stm-transit-intelligence
+          x-logging: &logging
+            driver: json-file
+            options: {max-size: '10m', max-file: '3'}
+          services:
+            poller:
+              image: ${PollerRepositoryUri}:${ImageTag}
+              restart: unless-stopped
+              logging: *logging
+              environment:
+                AWS_DEFAULT_REGION: ${AWS::Region}
+                AWS_EC2_METADATA_DISABLED: 'false'
+                SINK: s3
+                S3_BUCKET: ${DataBucketName}
+                STM_API_KEY_PARAM: /transit/stm/api_key
+            spark-streaming:
+              image: ${SparkRepositoryUri}:${ImageTag}
+              restart: unless-stopped
+              logging: *logging
+              command: [python, spark/streaming/streaming_job.py, stream, --lake, 's3a://${DataBucketName}', --checkpoint, 's3a://${DataBucketName}/checkpoints/speed']
+              environment:
+                AWS_DEFAULT_REGION: ${AWS::Region}
+                AWS_EC2_METADATA_DISABLED: 'false'
+            spark-batch:
+              image: ${SparkRepositoryUri}:${ImageTag}
+              profiles: [jobs]
+              command: [python, spark/batch/batch_job.py, curate, --lake, 's3a://${DataBucketName}']
+              environment:
+                AWS_DEFAULT_REGION: ${AWS::Region}
+            static-gtfs:
+              image: ${SparkRepositoryUri}:${ImageTag}
+              profiles: [jobs]
+              command: [python, spark/static_gtfs/static_loader.py, --bucket, '${DataBucketName}']
+              environment:
+                AWS_DEFAULT_REGION: ${AWS::Region}
+          COMPOSE
+          aws ecr get-login-password --region ${AWS::Region} | docker login --username AWS --password-stdin ${AWS::AccountId}.dkr.ecr.${AWS::Region}.${AWS::URLSuffix}
+          cd /opt/stm
+          docker compose pull
+          docker compose up -d
+          touch /opt/stm/BOOTSTRAP_OK
+Outputs:
+  InstanceId:
+    Value: !Ref StreamingInstance
+  SecurityGroupId:
+    Value: !Ref StreamingSecurityGroup
