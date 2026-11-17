@@ -1,6 +1,11 @@
 # streaming (speed layer) — Owner: Christian
 
-`streaming_job.py`. Spark Structured Streaming over `raw/` (1-minute trigger, checkpointed). Each
+`streaming_job.py`. Spark Structured Streaming over a **local copy** of `raw/` (5-minute trigger, local
+checkpoint). The poller runs with `SINK=both`: every batch goes to S3 (history, batch jobs) and to
+`LOCAL_DIR` on the same machine, which the stream reads; processed local files are deleted
+(`cleanSource`). Never point the stream or its checkpoint at S3: a file stream lists its whole source tree
+each trigger and writes several checkpoint files per batch, which cost ~4 M S3 requests (~$25) a day at a
+1-minute trigger (Oct 25–29, 2026). LiveState is therefore up to ~6 min old (TTL 10 min). Each
 micro-batch goes to `SpeedLayer.process` (plain Python):
 
 - **LiveState**: newest trip updates + newest vehicle positions → `transit_core.live_state`
@@ -13,7 +18,8 @@ The static schedule stays in memory (`static_loader.ScheduleCache`). DynamoDB pu
 replayed micro-batch rewrites the same rows.
 
 ```
-python spark/streaming/streaming_job.py stream --lake s3a://<bucket> --checkpoint s3a://<bucket>/checkpoints/speed
+python spark/streaming/streaming_job.py stream --lake s3a://<bucket> --raw /opt/stm/raw-local \
+    --checkpoint /opt/stm/spark-checkpoints/speed      # --lake: static GTFS; --trigger "5 minutes"
 python spark/streaming/streaming_job.py replay --lake data --dry-run     # local lake, no Spark
 ```
 

@@ -55,7 +55,7 @@ developer would have to rebuild ingestion, storage and metrics. Source: https://
 | v1 / v2 compute | **Two separate AWS Lambda functions** (FastAPI + Mangum), tagged `version=v1` / `version=v2` | Cost separation by tag is required; can't split one shared EC2 by tag. Lambda free tier covers traffic; per-function CloudWatch metrics |
 | Facade / canary | **Amazon API Gateway REST API** stage canary settings | Weighted routing in an API gateway is explicitly allowed; canary is a REST API (not HTTP API) feature |
 | Big Data | **PySpark**, local mode on EC2 (no EMR/Glue) | Same code would run on EMR later |
-| Processing pattern | **Lambda architecture** (the pattern, not AWS Lambda): speed layer = Spark Structured Streaming, 1-min micro-batches; batch layer = hourly PySpark job | Live metrics stale within a minute; baselines barely change per poll and anomaly detection needs a stable baseline |
+| Processing pattern | **Lambda architecture** (the pattern, not AWS Lambda): speed layer = Spark Structured Streaming, 5-min micro-batches over a local copy of raw/ (never S3: ~$25/day in requests at 1 min); batch layer = hourly PySpark job | Live metrics stale within a minute; baselines barely change per poll and anomaly detection needs a stable baseline |
 | Operational store | **DynamoDB** (on-demand) | Key lookups for the API |
 | History | **S3 data lake** (raw/curated/static) with tiered retention (raw 2 d, curated 63 d) | Bulk scans by Spark; DynamoDB scans are slow and charged per item; millions of writes/day otherwise. (Alternative: EC2 EBS disk — fewer services but history tied to one instance) |
 | LLM for v2 | **Undecided: Amazon Bedrock or OpenRouter** | See notes below |
@@ -99,14 +99,18 @@ Rejected / changed:
 
 1. **Poller** (`services/poller/stm_poller`, Python container, EC2): polls trip updates + vehicle positions
    every 30 s, back to back, and i3 every 15 min (~5,860 req/day of the 10,000 quota), skips unchanged
-   snapshots, writes raw batches to S3 every **60 s** (fresh enough for the 1-min streaming trigger; ~130k
-   PUTs/month ≈ $0.70). Quota counter persisted; 429 → back off 30/60/120 s; 400 → stop, probe hourly.
+   snapshots, writes raw batches every **60 s** to a local folder on the same EC2 (`SINK=both`, `LOCAL_DIR`)
+   that the streaming job reads, and the same 60-s batches to S3 (~130k PUTs/month ≈ $0.65; S3 is at most a
+   minute behind, so a crash loses at most a minute of history). `S3_BATCH_SECONDS` can buffer S3 uploads
+   (e.g. 1800) but is off: it saves ~$0.60/month. Hourly `curate` runs at :05 past the hour. Quota counter persisted; 429 → back off 30/60/120 s; 400 → stop, probe hourly.
    Does nothing else. Spark has no HTTP source, so the poller lands files that Spark reads.
 2. **Static GTFS loader** (`spark/static_gtfs/static_loader.py`): **daily**, hashes the STM zip, stores every
    new version under `static/gtfs_version=<v>/` (zip + manifest + Parquet), indexes them in
    `static/versions.json`, never overwrites. Needed because delay = predicted − scheduled.
-3. **Spark Structured Streaming** (`spark/streaming/streaming_job.py`, speed layer): file stream over raw/,
-   1-min trigger, checkpointed. foreachBatch → `SpeedLayer.process` (plain Python): LiveState, Anomalies
+3. **Spark Structured Streaming** (`spark/streaming/streaming_job.py`, speed layer): file stream over the
+   poller's **local** copy of raw/, 5-min trigger, checkpoint on local disk, processed local files deleted.
+   On S3 the same job cost ~4 M requests (~$25) a day: a file stream lists its whole source tree every
+   trigger and writes several checkpoint files per batch. foreachBatch → `SpeedLayer.process` (plain Python): LiveState, Anomalies
    (robust z vs Baselines), Alerts (new + resolved). `replay` mode runs a local lake without Spark.
 4. **PySpark batch** (`spark/batch/batch_job.py`): `curate` **hourly** (raw → curated Parquet for the previous
    UTC hour: stop observations finalized in that hour, prediction errors, vehicle occupancy; idempotent) and
@@ -291,9 +295,13 @@ Every folder has a README describing its contents and owner.
   - Local access: `AWS_PROFILE=stm` (aws login); boto3 needs `botocore[crt]` for it.
   - SSM SecureString `/transit/stm/api_key` (aws/ssm key, Standard tier); the poller reads it via
     `STM_API_KEY_PARAM` (verified Oct 22).
+- **Oct 29 cost incident:** Oct 25–29 the deployed stack used $103.83 of credits ($36.17 left): S3 requests from
+  the streaming job on S3 (~$25/day), v2 SnapStart cache on versions 8–11 ($1.53/day, Jeff to remove), EC2
+  ($2.42/day). EC2 `i-048fe9942efbe04ce` stopped Oct 29; stream moved to local source + checkpoint
+  (`feat/stream-local`). EC2 24/7 alone exceeds the remaining credits before D4 → plan decision needed.
 - Next: (1) poller running continuously (Docker → EC2 with Anuli; laptop → S3 works meanwhile);
   (2) tell Anuli: Anomalies recreated with SK `sk`, TTL enabled, `TransitPipelineAccess` on her EC2 role;
-  (3) cron on EC2: loader daily, `curate` hourly, `aggregate` weekly; streaming job as a
+  (3) cron on EC2: loader daily, `curate` hourly at :05 (after the hour's last 60-s batch), `aggregate` weekly; streaming job as a
   long-running container.
 
 ## Open questions / assumptions

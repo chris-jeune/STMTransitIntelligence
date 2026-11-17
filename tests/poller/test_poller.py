@@ -1,12 +1,13 @@
 import json
+import os
 
 import boto3
 import pytest
 from google.transit import gtfs_realtime_pb2
 from moto import mock_aws
 
-from stm_poller.poller import URLS, Config, DailyQuota, LocalSink, Poller, S3Sink
-from transit_core.s3 import decode_batch, read_batch
+from stm_poller.poller import URLS, Config, DailyQuota, LocalSink, Poller, S3Sink, make_sink
+from transit_core.s3 import RawSnapshot, decode_batch, read_batch
 
 T0 = 1_792_028_247  # 2026-10-14 21:37 Montreal
 
@@ -216,3 +217,91 @@ def test_i3_polls_align_to_one_minute_after_each_quarter_hour(tmp_path):
     assert i3_times[0] == T0  # right away at start-up
     assert all(t % 900 in range(60, 90) for t in i3_times[1:])  # then 60-90 s after :00/:15/:30/:45
     assert len(i3_times) == 5
+
+
+def test_both_sink_writes_s3_and_local(tmp_path, monkeypatch):
+    from stm_poller.poller import TeeSink, make_sink
+    for k, v in {"AWS_ACCESS_KEY_ID": "t", "AWS_SECRET_ACCESS_KEY": "t", "AWS_DEFAULT_REGION": "ca-central-1"}.items():
+        monkeypatch.setenv(k, v)
+    with mock_aws():
+        boto3.client("s3").create_bucket(Bucket="lake", CreateBucketConfiguration={"LocationConstraint": "ca-central-1"})
+        sink = make_sink(Config(api_key="k", sink="both", s3_bucket="lake", local_dir=str(tmp_path)))
+        assert isinstance(sink, TeeSink)
+        key = sink.write([RawSnapshot("i3", T0, b"{}")])
+        assert (tmp_path / key).exists()
+        assert boto3.client("s3").list_objects_v2(Bucket="lake")["Contents"][0]["Key"] == key
+    with pytest.raises(RuntimeError):
+        make_sink(Config(api_key="k", sink="both"))
+
+
+def test_slow_sink_uploads_every_s3_batch_seconds_and_on_close():
+    from stm_poller.poller import SlowSink
+
+    class Inner:
+        def __init__(self):
+            self.batches, self.fail = [], False
+
+        def write(self, snaps):
+            if self.fail:
+                raise OSError("S3 down")
+            self.batches.append([s.fetched_at for s in snaps])
+            return "key"
+
+    now = [T0]
+    inner = Inner()
+    sink = SlowSink(inner, 1800, clock=lambda: now[0])
+    for i in range(31):  # one 60-s batch a minute; the 31st arrives 30 minutes after the first
+        sink.write([RawSnapshot("trip_updates", T0 + 60 * i + 30, b"x"), RawSnapshot("trip_updates", T0 + 60 * i, b"y")])
+        now[0] += 60
+    assert len(inner.batches) == 1 and len(inner.batches[0]) == 62  # one object for the 30 minutes
+    assert inner.batches[0] == sorted(inner.batches[0])
+    sink.write([RawSnapshot("trip_updates", now[0], b"z")])
+    now[0] += 1800
+    inner.fail = True
+    sink.write([RawSnapshot("trip_updates", now[0], b"w")])  # due, but S3 fails: kept, not raised
+    assert len(inner.batches) == 1
+    sink.write([RawSnapshot("i3", now[0], b"{}")])
+    inner.fail = False
+    sink.close()
+    assert sorted(len(b) for b in inner.batches) == [1, 2, 62]
+
+
+def test_both_sink_with_s3_interval_keeps_local_writes_immediate(tmp_path, monkeypatch):
+    from stm_poller.poller import SlowSink, TeeSink, make_sink
+    for k, v in {"AWS_ACCESS_KEY_ID": "t", "AWS_SECRET_ACCESS_KEY": "t", "AWS_DEFAULT_REGION": "us-east-2"}.items():
+        monkeypatch.setenv(k, v)
+    with mock_aws():
+        boto3.client("s3").create_bucket(Bucket="lake", CreateBucketConfiguration={"LocationConstraint": "us-east-2"})
+        sink = make_sink(Config(api_key="k", sink="both", s3_bucket="lake", local_dir=str(tmp_path), s3_batch_seconds=1800))
+        assert isinstance(sink, TeeSink) and isinstance(sink.sinks[1], SlowSink)
+        key = sink.write([RawSnapshot("i3", T0, b"{}")])
+        assert (tmp_path / key).exists()
+        assert "Contents" not in boto3.client("s3").list_objects_v2(Bucket="lake")
+        sink.close()
+        assert boto3.client("s3").list_objects_v2(Bucket="lake")["KeyCount"] == 1
+
+
+def test_local_batches_older_than_max_age_are_pruned(tmp_path):
+    local = LocalSink(str(tmp_path / "live"))
+    old = local.write([RawSnapshot("i3", T0, b"{}")])
+    new = local.write([RawSnapshot("i3", T0 + 7200, b"{}")])
+    os.utime(tmp_path / "live" / old, (T0, T0))
+    os.utime(tmp_path / "live" / new, (T0 + 7200, T0 + 7200))
+    assert local.prune(3600, now=T0 + 7200) == 1
+    assert [f.name for f in (tmp_path / "live").rglob("*.jsonl.gz")] == [new.rsplit("/", 1)[1]]
+    assert not (tmp_path / "live" / old).parent.exists()  # its emptied hour folder too
+
+
+def test_writing_prunes_only_when_a_max_age_is_set(tmp_path):
+    for root, max_age, kept in (("keep", None, 2), ("prune", 3600, 1)):
+        local = LocalSink(str(tmp_path / root), max_age)
+        old = local.write([RawSnapshot("i3", T0, b"{}")])
+        os.utime(tmp_path / root / old, (0, 0))  # far older than an hour
+        local.write([RawSnapshot("i3", T0 + 60, b"{}")])
+        assert len(list((tmp_path / root).rglob("*.jsonl.gz"))) == kept
+
+
+def test_both_sink_passes_the_max_age_to_the_local_copy(tmp_path):
+    tee = make_sink(Config(api_key="k", sink="both", s3_bucket="lake", local_dir=str(tmp_path),
+                           local_max_age_s=3600))
+    assert tee.sinks[0].max_age_s == 3600

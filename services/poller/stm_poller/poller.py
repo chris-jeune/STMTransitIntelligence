@@ -7,9 +7,15 @@
 - Quota: daily counter (Montreal date) with a safety cap, persisted so restarts don't reset it.
   HTTP 429 (STM's global limit) -> back off 30, 60, 120 s. HTTP 400 (our own quota exhausted) -> stop
   and probe once an hour (STM's reset time is unknown, so it is detected rather than assumed).
-- Snapshots are batched per feed (BATCH_SECONDS, default 60 s so the 1-min streaming job stays fresh)
+- Snapshots are batched per feed (BATCH_SECONDS, default 60 s)
   and written with transit_core.s3 to S3 or, for local development, to a directory with the same
   key layout. A failed write keeps the batch and retries on the next flush.
+- SINK=both writes each batch to LOCAL_DIR (read by the streaming job) and buffers it for S3, which
+  gets one object per feed every S3_BATCH_SECONDS (default BATCH_SECONDS, which EC2 uses). A batch of up
+  to an hour still lands in the hour partition of its first snapshot, which curate's 70-minute
+  look-back covers; curate must run after the last upload of its hour (e.g. :35 past the hour at 1800 s).
+  LOCAL_MAX_AGE_S (3600 on EC2) prunes older local batches: the stream deletes what it processed, but
+  while spark-streaming is down the folder would grow ~1.2 GB/day until the instance's disk is full.
 """
 
 from __future__ import annotations
@@ -44,13 +50,15 @@ EXHAUSTED_PROBE_S = 3600
 @dataclass
 class Config:
     api_key: str
-    sink: str = "local"  # local | s3
+    sink: str = "local"  # local | s3 | both
     local_dir: str = "data"
     s3_bucket: str | None = None
     rt_interval_s: int = 30
     i3_interval_s: int = 900
     i3_offset_s: int = 60  # poll i3 this long after each 15-min boundary (when STM refreshes it)
     batch_seconds: int = 60
+    s3_batch_seconds: int | None = None  # SINK=both: S3 upload interval (None = batch_seconds)
+    local_max_age_s: int | None = None  # SINK=both: prune local batches older than this (None = keep)
     daily_cap: int = 9500
     state_path: str = "poller_state.json"
     timeout_s: int = 20
@@ -70,6 +78,8 @@ class Config:
             s3_bucket=env("S3_BUCKET"), rt_interval_s=int(env("RT_INTERVAL_S", 30)),
             i3_interval_s=int(env("I3_INTERVAL_S", 900)), i3_offset_s=int(env("I3_OFFSET_S", 60)),
             batch_seconds=int(env("BATCH_SECONDS", 60)),
+            s3_batch_seconds=int(env("S3_BATCH_SECONDS")) if env("S3_BATCH_SECONDS") else None,
+            local_max_age_s=int(env("LOCAL_MAX_AGE_S")) if env("LOCAL_MAX_AGE_S") else None,
             daily_cap=int(env("DAILY_CAP", 9500)), state_path=env("STATE_PATH", "poller_state.json"),
         )
 
@@ -118,26 +128,53 @@ class DailyQuota:
 class LocalSink:
     """Writes batches under a directory with the S3 key layout (for development and Spark local)."""
 
-    def __init__(self, root: str):
-        self.root = Path(root)
+    def __init__(self, root: str, max_age_s: float | None = None):
+        self.root, self.max_age_s = Path(root), max_age_s
 
     def write(self, snapshots: list[RawSnapshot]) -> str:
         key = raw_key(snapshots[0].feed, snapshots)
         path = self.root / key
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(encode_batch(snapshots))
+        tmp = path.with_name(path.name + ".tmp")  # write then rename: a reader never sees half a file
+        tmp.write_bytes(encode_batch(snapshots))
+        os.replace(tmp, path)
+        if self.max_age_s is not None:
+            try:
+                self.prune(self.max_age_s)
+            except OSError as e:  # the batch is written; pruning again next time is enough
+                log.warning("pruning %s failed: %s", self.root, e)
         return key
+
+    def prune(self, max_age_s: float, now: float | None = None) -> int:
+        """Delete batches older than max_age_s (file mtime) and the hour folders they leave empty."""
+        cutoff = (time.time() if now is None else now) - max_age_s
+        removed = 0
+        for f in (self.root / "raw").rglob("*.jsonl.gz"):
+            if f.stat().st_mtime < cutoff:
+                f.unlink(missing_ok=True)
+                removed += 1
+        for d in sorted((self.root / "raw").rglob("*"), key=lambda p: len(p.parts), reverse=True):
+            if d.is_dir() and not any(d.iterdir()):
+                d.rmdir()
+        return removed
 
 
 class S3Sink:
     def __init__(self, bucket: str, s3: Any = None):
-        if s3 is None:
-            import boto3
-            s3 = boto3.client("s3")
-        self.bucket, self.s3 = bucket, s3
+        self.bucket, self.s3, self.own_client = bucket, s3, s3 is None
 
     def write(self, snapshots: list[RawSnapshot]) -> str:
-        return upload_batch(self.s3, self.bucket, snapshots)
+        if self.s3 is None:
+            import boto3
+            self.s3 = boto3.client("s3")
+        try:
+            return upload_batch(self.s3, self.bucket, snapshots)
+        except Exception:
+            if self.own_client:
+                # a client keeps the credentials it started with: after an expired session is renewed
+                # (aws login), only a new client picks up the new ones
+                self.s3 = None
+            raise
 
 
 @dataclass
@@ -268,13 +305,68 @@ class Poller:
                 self.sleep(max(0.0, min(wake - self.clock(), 5.0)))
         finally:
             self.flush(force=True)
+            if hasattr(self.sink, "close"):
+                self.sink.close()
             log.info("stopped; requests today %d, stored %s, unchanged %s, errors %d",
                      self.quota.used, self.stats.stored, self.stats.unchanged, self.stats.errors)
 
 
+class TeeSink:
+    """Writes every batch to several sinks (e.g. S3 for history plus a local lake for laptop jobs).
+    A failure in any of them fails the write, so the batch is kept and retried everywhere."""
+
+    def __init__(self, *sinks: Any):
+        self.sinks = sinks
+
+    def write(self, snapshots: list[RawSnapshot]) -> str:
+        return [s.write(snapshots) for s in self.sinks][0]
+
+    def close(self) -> None:
+        for s in self.sinks:
+            if hasattr(s, "close"):
+                s.close()
+
+
+class SlowSink:
+    """Buffers batches per feed and writes them to `inner` as one batch once the oldest is `seconds`
+    old (fewer, larger S3 objects). A failed write is logged and retried on the next batch, never
+    raised: raising would make the poller resend batches this sink already holds."""
+
+    def __init__(self, inner: Any, seconds: int, clock: Callable[[], float] = time.time):
+        self.inner, self.seconds, self.clock = inner, seconds, clock
+        self.held: dict[str, list[RawSnapshot]] = {}
+        self.since: dict[str, float] = {}
+
+    def write(self, snapshots: list[RawSnapshot]) -> str:
+        feed = snapshots[0].feed
+        self.held.setdefault(feed, []).extend(snapshots)
+        self.since.setdefault(feed, self.clock())
+        self._send(force=False)
+        return f"held {feed} ({len(self.held.get(feed, []))} snapshots)"
+
+    def close(self) -> None:
+        self._send(force=True)
+
+    def _send(self, force: bool) -> None:
+        for feed in list(self.held):
+            if not force and self.clock() - self.since[feed] < self.seconds:
+                continue
+            try:
+                key = self.inner.write(sorted(self.held[feed], key=lambda s: s.fetched_at))
+            except Exception as e:
+                log.warning("S3 write of %d %s snapshots failed, retrying later: %s", len(self.held[feed]), feed, e)
+                continue
+            log.info("uploaded %s (%d snapshots)", key, len(self.held[feed]))
+            del self.held[feed], self.since[feed]
+
+
 def make_sink(config: Config) -> Any:
-    if config.sink == "s3":
+    if config.sink in ("s3", "both"):
         if not config.s3_bucket:
-            raise RuntimeError("SINK=s3 needs S3_BUCKET")
-        return S3Sink(config.s3_bucket)
+            raise RuntimeError(f"SINK={config.sink} needs S3_BUCKET")
+        s3 = S3Sink(config.s3_bucket)
+        if config.sink == "s3":
+            return s3
+        slow = config.s3_batch_seconds and config.s3_batch_seconds > config.batch_seconds
+        return TeeSink(LocalSink(config.local_dir, config.local_max_age_s), SlowSink(s3, config.s3_batch_seconds) if slow else s3)
     return LocalSink(config.local_dir)
