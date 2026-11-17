@@ -109,3 +109,11 @@ def test_anomaly_judged_against_the_pooled_reference(store, db):
     layer.process(snaps(), now=NOW)
     a = db.query("Anomalies", bus.route_id)
     assert len(a) == 1 and a[0].baseline_scope == "day_type_hour" and a[0].baseline_delay_s == bus.delay_s - 600
+
+
+@pytest.mark.parametrize("raw_dir, checkpoint", [("s3a://lake", "/tmp/cp"), ("/opt/stm/raw-local", "s3a://lake/cp"),
+                                                 ("s3://lake", "/tmp/cp")])
+def test_stream_refuses_s3_source_or_checkpoint(raw_dir, checkpoint):
+    # a file stream on S3 lists its whole tree each trigger: ~4 M requests (~$25) a day at 1 minute
+    with pytest.raises(ValueError):
+        sj.stream(raw_dir, checkpoint, layer=None)

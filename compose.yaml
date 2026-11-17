@@ -11,9 +11,16 @@ services:
     environment:
       AWS_DEFAULT_REGION: us-east-2
       AWS_EC2_METADATA_DISABLED: "false"
-      SINK: s3
+      # S3 for history and the batch jobs, plus a local copy that spark-streaming reads
+      # (a file stream on S3 cost ~$25/day in LIST/checkpoint requests)
+      SINK: both
+      LOCAL_DIR: /opt/stm/raw-local
+      LOCAL_MAX_AGE_S: "3600"  # prune local batches spark-streaming hasn't deleted (e.g. while it's down)
+      STATE_PATH: /opt/stm/poller_state.json  # quota counter survives container restarts
       S3_BUCKET: stm-transit-008638004445
       STM_API_KEY_PARAM: /transit/stm/api_key
+    volumes:
+      - /opt/stm:/opt/stm
 
   spark-streaming:
     build:
@@ -27,11 +34,15 @@ services:
       - stream
       - --lake
       - s3a://stm-transit-008638004445
+      - --raw
+      - /opt/stm/raw-local
       - --checkpoint
-      - s3a://stm-transit-008638004445/checkpoints/speed
+      - /opt/stm/spark-checkpoints/speed
     environment:
       AWS_DEFAULT_REGION: us-east-2
       AWS_EC2_METADATA_DISABLED: "false"
+    volumes:
+      - /opt/stm:/opt/stm
 
   spark-batch:
     image: stm-spark:local

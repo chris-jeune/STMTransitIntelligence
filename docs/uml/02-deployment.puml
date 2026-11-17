@@ -15,7 +15,8 @@ cloud "AWS account (budget + alerts, cost allocation tags)" {
 
   node "EC2 instance (8 GB RAM)\nDocker Engine" as EC2 <<tag: component=pipeline>> {
     artifact "poller container" as P
-    artifact "spark-streaming container" as SS
+    artifact "spark-streaming container\n(5-min trigger)" as SS
+    folder "local disk /opt/stm\nraw copy + checkpoint" as LD
     artifact "spark-batch container\n(cron, hourly)" as SB
     artifact "CloudWatch agent" as CWA
   }
@@ -36,9 +37,11 @@ V2 --> DDB
 V2 --> LLM : HTTPS
 V2 --> SSM
 P --> STM : HTTPS ~5,900 req/day\n(TU+VP 30 s, i3 15 min)
-P --> S3
+P --> S3 : raw batches (history)
+P --> LD : same batches
 P --> SSM
-SS --> S3
+SS --> LD : read + delete processed
+SS --> S3 : static GTFS
 SS --> DDB
 SB --> S3
 SB --> DDB
