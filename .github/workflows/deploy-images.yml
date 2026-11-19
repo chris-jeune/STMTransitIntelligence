@@ -85,3 +85,48 @@ jobs:
           tags: |
             ${{ steps.ecr.outputs.registry }}/transit-spark:${{ steps.tag.outputs.sha }}
             ${{ steps.ecr.outputs.registry }}/transit-spark:latest
+  update-server:
+    needs: [poller, spark]
+    if: always() && !cancelled() && !contains(needs.*.result, 'failure') && contains(needs.*.result, 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-2
+      - name: Update streaming server (skipped if stopped)
+        env:
+          POLLER_BUILT: ${{ needs.poller.result == 'success' }}
+          SPARK_BUILT: ${{ needs.spark.result == 'success' }}
+        run: |
+          set -euo pipefail
+          SHA="${GITHUB_SHA::7}"
+          ID=$(aws ec2 describe-instances --filters Name=tag:Name,Values=transit-streaming Name=instance-state-name,Values=running --query 'Reservations[].Instances[].InstanceId' --output text)
+          if [ -z "$ID" ]; then echo "Server is not running; skipping update."; exit 0; fi
+          P=""; S=""
+          if [ "$POLLER_BUILT" = "true" ]; then P="$SHA"; fi
+          if [ "$SPARK_BUILT" = "true" ]; then S="$SHA"; fi
+          cat > script.sh <<EOS
+          set -e
+          export HOME=/root
+          cd /opt/stm
+          if [ -n "$P" ]; then sed -i -E 's#(/transit-poller):[A-Za-z0-9._-]+#\1:$P#' compose.yaml; fi
+          if [ -n "$S" ]; then sed -i -E 's#(/transit-spark):[A-Za-z0-9._-]+#\1:$S#' compose.yaml; fi
+          REG=\$(grep -oE '[0-9]+\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com' compose.yaml | head -1)
+          aws ecr get-login-password --region us-east-2 | docker login --username AWS --password-stdin \$REG
+          docker compose pull
+          docker compose up -d
+          docker compose ps
+          EOS
+          jq -n --rawfile s script.sh '{commands: [$s]}' > params.json
+          CMD=$(aws ssm send-command --instance-ids "$ID" --document-name AWS-RunShellScript --parameters file://params.json --comment "deploy $SHA" --query Command.CommandId --output text)
+          STATUS=Pending
+          for i in $(seq 1 60); do
+            STATUS=$(aws ssm get-command-invocation --command-id "$CMD" --instance-id "$ID" --query Status --output text 2>/dev/null || echo Pending)
+            case "$STATUS" in Pending|InProgress|Delayed) sleep 10 ;; *) break ;; esac
+          done
+          aws ssm get-command-invocation --command-id "$CMD" --instance-id "$ID" --query '[StandardOutputContent,StandardErrorContent]' --output text
+          echo "Result: $STATUS"
+          [ "$STATUS" = "Success" ]
