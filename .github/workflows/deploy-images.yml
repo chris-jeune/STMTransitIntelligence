@@ -1,0 +1,87 @@
+name: Build and Push Images
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'services/poller/**'
+      - 'spark/**'
+      - 'libs/transit_core/**'
+      - '.github/workflows/deploy-images.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: deploy-images-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      poller: ${{ steps.f.outputs.poller }}
+      spark: ${{ steps.f.outputs.spark }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: f
+        with:
+          filters: |
+            poller:
+              - 'services/poller/**'
+              - 'libs/transit_core/**'
+              - '.github/workflows/deploy-images.yml'
+            spark:
+              - 'spark/**'
+              - 'libs/transit_core/**'
+              - '.github/workflows/deploy-images.yml'
+  poller:
+    needs: changes
+    if: needs.changes.outputs.poller == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-2
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - id: tag
+        run: echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: services/poller/Dockerfile
+          push: true
+          provenance: false
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/transit-poller:${{ steps.tag.outputs.sha }}
+            ${{ steps.ecr.outputs.registry }}/transit-poller:latest
+  spark:
+    needs: changes
+    if: needs.changes.outputs.spark == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-2
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - id: tag
+        run: echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: spark/Dockerfile
+          push: true
+          provenance: false
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/transit-spark:${{ steps.tag.outputs.sha }}
+            ${{ steps.ecr.outputs.registry }}/transit-spark:latest
