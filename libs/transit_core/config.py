@@ -16,7 +16,7 @@
 ║   Override without editing this file:                                ║
 ║        export MOCK_MODE=false      (before running v1/v2)            ║
 ║                                                                      ║
-║   serverless.yml SHOULD explicitly set:  MOCK_MODE: "false"          ║
+║   transit-lambdas.yaml explicitly sets:  MOCK_MODE: "false"          ║
 ║                                                                      ║
 ╚══════════════════════════════════════════════════════════════════════╝
 """

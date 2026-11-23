@@ -284,6 +284,10 @@ Resources:
           Status: Enabled
           Prefix: curated/
           ExpirationInDays: 63
+        - Id: deploy-artifacts-30-days
+          Status: Enabled
+          Prefix: deploy/
+          ExpirationInDays: 30
         - Id: abort-incomplete-uploads
           Status: Enabled
           AbortIncompleteMultipartUpload:

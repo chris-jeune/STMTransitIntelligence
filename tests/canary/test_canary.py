@@ -86,3 +86,34 @@ def test_a_violation_rolls_everything_back_to_v1():
     assert not canary.promote(gw, "api", 10, ["51"], measure_fn=lambda m, r: next(results), sleep=lambda s: None)
     assert [h["percent"] for h in gw.history[:2]] == [10, 25]  # passed 10%, failed at 25%
     assert gw.stage == {"lambdaName": canary.V1, "percent": 0.0}
+
+
+class FakeLambda:
+    def __init__(self, statuses=None):
+        self.env = {"MOCK_MODE": "false", "TABLE_ALERTS": "transit-Alerts", "FAULT_INJECT": "false"}
+        self.statuses = statuses or {}
+
+    def get_function_configuration(self, FunctionName):
+        return {"Environment": {"Variables": dict(self.env)}}
+
+    def update_function_configuration(self, FunctionName, Environment):
+        self.env = Environment["Variables"]
+
+    def get_waiter(self, name):
+        return type("W", (), {"wait": lambda self, **k: None})()
+
+
+def test_fault_switch_keeps_the_other_variables():
+    lam = FakeLambda()
+    canary.set_fault(lam, True)
+    assert lam.env == {"MOCK_MODE": "false", "TABLE_ALERTS": "transit-Alerts", "FAULT_INJECT": "true"}
+    canary.set_fault(lam, False)
+    assert lam.env["FAULT_INJECT"] == "false" and lam.env["TABLE_ALERTS"] == "transit-Alerts"
+
+
+def test_smoke_accepts_404_but_not_5xx(monkeypatch):
+    answers = {(canary.V1, "51"): 200, (canary.V1, "999"): 404, (canary.V2, "51"): 200, (canary.V2, "999"): 404}
+    monkeypatch.setattr(canary, "invoke", lambda lam, f, r: {"status": answers[(f, r)], "body": {}})
+    assert canary.smoke(None, ["51", "999"])
+    answers[(canary.V2, "51")] = 502
+    assert not canary.smoke(None, ["51", "999"])

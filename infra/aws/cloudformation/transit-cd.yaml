@@ -1,0 +1,196 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Permissions for continuous deployment of the API (.github/workflows/deploy-api.yml). Deployed once, by a
+  team member, with CAPABILITY_NAMED_IAM. GitHub's access keys never create IAM roles themselves: they can only
+  start the transit-lambdas and transit-api stacks through the transit-cfn-deploy role below, so every
+  infrastructure change still goes through a reviewed pull request.
+Parameters:
+  GithubDeployUser:
+    Type: String
+    Default: transit-github-deploy
+    Description: IAM user whose access keys are the repository's AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY secrets
+  DataBucketName:
+    Type: String
+    Description: transit-shared's data bucket (v1 zips under deploy/, the v2 model under models/)
+Resources:
+  CfnDeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: transit-cfn-deploy
+      Description: CloudFormation role for the transit-lambdas and transit-api stacks
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: cloudformation.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: api-stacks
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Functions
+                Effect: Allow
+                Action: lambda:*
+                Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:transit-api-*'
+              - Sid: FunctionRoles
+                Effect: Allow
+                Action:
+                  - iam:CreateRole
+                  - iam:DeleteRole
+                  - iam:GetRole
+                  - iam:UpdateRole
+                  - iam:UpdateAssumeRolePolicy
+                  - iam:PutRolePolicy
+                  - iam:GetRolePolicy
+                  - iam:DeleteRolePolicy
+                  - iam:ListRolePolicies
+                  - iam:ListAttachedRolePolicies
+                  - iam:TagRole
+                  - iam:UntagRole
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/transit-api-*'
+              - Sid: PassFunctionRolesToLambda
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/transit-api-*'
+                Condition:
+                  StringEquals: {iam:PassedToService: lambda.amazonaws.com}
+              - Sid: FunctionLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:DeleteLogGroup
+                  - logs:PutRetentionPolicy
+                  - logs:DeleteRetentionPolicy
+                  - logs:TagResource
+                  - logs:UntagResource
+                  - logs:ListTagsForResource
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/transit-api-*'
+              - Sid: DescribeLogs
+                Effect: Allow
+                Action: logs:DescribeLogGroups
+                Resource: '*'
+              - Sid: V1Code
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/deploy/*'
+              - Sid: V2Image
+                Effect: Allow
+                Action:
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:GetRepositoryPolicy
+                  - ecr:SetRepositoryPolicy
+                Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/transit-api-v2'
+              - Sid: Gateway
+                Effect: Allow
+                Action: [apigateway:GET, apigateway:POST, apigateway:PUT, apigateway:PATCH, apigateway:DELETE]
+                Resource: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}::/*'
+              - Sid: CanaryMonitoring
+                Effect: Allow
+                Action:
+                  - cloudwatch:PutMetricAlarm
+                  - cloudwatch:DeleteAlarms
+                  - cloudwatch:DescribeAlarms
+                  - cloudwatch:PutDashboard
+                  - cloudwatch:DeleteDashboards
+                  - cloudwatch:GetDashboard
+                  - cloudwatch:TagResource
+                  - cloudwatch:ListTagsForResource
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:transit-*'
+                  - !Sub 'arn:${AWS::Partition}:cloudwatch::${AWS::AccountId}:dashboard/transit-*'
+              - Sid: AlarmTopic
+                Effect: Allow
+                Action:
+                  - sns:CreateTopic
+                  - sns:DeleteTopic
+                  - sns:GetTopicAttributes
+                  - sns:SetTopicAttributes
+                  - sns:Subscribe
+                  - sns:Unsubscribe
+                  - sns:ListSubscriptionsByTopic
+                  - sns:TagResource
+                Resource: !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:transit-*'
+      Tags:
+        - {Key: Project, Value: STMTransitIntelligence}
+        - {Key: Component, Value: cd}
+  # A managed policy, not an inline one: all inline policies of a user share a 2,048-byte limit, which the
+  # user's existing ecr-push and ssm-deploy policies nearly fill.
+  GithubDeployPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: transit-github-api-deploy
+      Description: Lets the GitHub deploy user run the API stacks through transit-cfn-deploy
+      Users: [!Ref GithubDeployUser]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ApiStacks
+            Effect: Allow
+            Action:
+              - cloudformation:CreateStack
+              - cloudformation:UpdateStack
+              - cloudformation:CreateChangeSet
+              - cloudformation:ExecuteChangeSet
+              - cloudformation:DescribeChangeSet
+              - cloudformation:DeleteChangeSet
+              - cloudformation:DescribeStacks
+              - cloudformation:DescribeStackEvents
+              - cloudformation:GetTemplateSummary
+            Resource:
+              - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/transit-lambdas/*'
+              - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/transit-api/*'
+          - Sid: ReadSharedStack
+            Effect: Allow
+            Action: cloudformation:DescribeStacks
+            Resource: !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/transit-shared/*'
+          - Sid: TemplateChecks
+            Effect: Allow
+            Action: [cloudformation:ValidateTemplate, cloudformation:GetTemplateSummary]
+            Resource: '*'
+          - Sid: OnlyThroughTheDeployRole
+            Effect: Allow
+            Action: iam:PassRole
+            Resource: !GetAtt CfnDeployRole.Arn
+            Condition:
+              StringEquals: {iam:PassedToService: cloudformation.amazonaws.com}
+          - Sid: V1Artifacts
+            Effect: Allow
+            Action: s3:PutObject
+            Resource: !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/deploy/api-v1/*'
+          - Sid: V2Model
+            Effect: Allow
+            Action: s3:GetObject
+            Resource: !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}/models/*'
+          - Sid: ListModels
+            Effect: Allow
+            Action: s3:ListBucket
+            Resource: !Sub 'arn:${AWS::Partition}:s3:::${DataBucketName}'
+            Condition:
+              StringLike: {s3:prefix: 'models/*'}
+          - Sid: EcrAuth
+            Effect: Allow
+            Action: ecr:GetAuthorizationToken
+            Resource: '*'
+          - Sid: PushV2Image
+            Effect: Allow
+            Action:
+              - ecr:BatchCheckLayerAvailability
+              - ecr:BatchGetImage
+              - ecr:GetDownloadUrlForLayer
+              - ecr:InitiateLayerUpload
+              - ecr:UploadLayerPart
+              - ecr:CompleteLayerUpload
+              - ecr:PutImage
+              - ecr:DescribeImages
+            Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/transit-api-v2'
+          - Sid: SmokeTest
+            Effect: Allow
+            Action: [lambda:InvokeFunction, lambda:GetFunction, lambda:GetFunctionConfiguration]
+            Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:transit-api-*'
+Outputs:
+  CfnDeployRoleArn:
+    Value: !GetAtt CfnDeployRole.Arn
+  GithubDeployPolicyArn:
+    Value: !Ref GithubDeployPolicy

@@ -8,10 +8,10 @@ Description: >-
 Parameters:
   V1FunctionName:
     Type: String
-    Default: transit-api-v1-dev-api
+    Default: transit-api-v1  # transit-lambdas.yaml
   V2FunctionName:
     Type: String
-    Default: transit-api-v2-dev-api
+    Default: transit-api-v2
   StageName:
     Type: String
     Default: prod
