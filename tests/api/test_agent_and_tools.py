@@ -211,6 +211,6 @@ def test_finish_requires_an_explanation_in_the_schema():
     tool, finish = schema["anyOf"]
     assert tool["properties"]["action"]["enum"] == ["alerts"] and tool["required"] == ["action"]
     assert finish["required"] == ["action", "explanation"]
-    assert finish["properties"]["explanation"]["minLength"] == 20
+    assert finish["properties"]["explanation"] == {"type": "string"}  # no length rules: they break llama-cpp's grammar
     assert "anyOf" not in agent._step_schema(["route_reliability", "alerts"])  # before route_reliability: tools only
     assert agent._step_schema(["finish"])["properties"]["action"] == {"const": "finish"}

@@ -232,7 +232,8 @@ def _step_schema(allowed: list[str]) -> dict[str, Any]:
     if "finish" in allowed:
         options.append({"type": "object",
                         "properties": {"action": {"const": "finish"},
-                                       "explanation": {"type": "string", "minLength": 20, "maxLength": 400}},
+                                       "explanation": {"type": "string"}},  # length via max_tokens: llama-cpp
+                                                                             # can't load minLength/maxLength grammars
                         "required": ["action", "explanation"]})
     return options[0] if len(options) == 1 else {"anyOf": options}
 
