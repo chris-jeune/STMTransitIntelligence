@@ -30,6 +30,7 @@ from contracts.schemas import (
     ErrorResponse,
 )
 from libs import transit_core
+from libs.transit_core import request_log
 from libs.transit_core import (
     route_reliability,
     anomalies,
@@ -48,6 +49,7 @@ app = FastAPI(
         "Served by v1 (microservice) and v2 (AI agent)."
     ),
 )
+request_log.install(app, "v1")  # one RequestLog item per request (latency, status)
 
 
 @app.get(

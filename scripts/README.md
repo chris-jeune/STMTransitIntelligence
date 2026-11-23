@@ -1,6 +1,12 @@
 # scripts
 
-Diagnostics for the STM feeds. Not part of the deployed service.
+Diagnostics for the STM feeds, and the canary controller. Not part of the deployed service.
+
+- `canary.py` — shifts the API Gateway stage canary (`set`, `rollback`, `status`), measures v2 against the
+  criteria table over a window (`evaluate`: Lambda errors and p95 from CloudWatch, correctness by invoking v1
+  and v2 with the same request and comparing every field but `explanation`, cost from duration × memory plus
+  RequestLog model cost) and runs the whole 10 → 25 → 50 → 100% promotion with automatic rollback (`run`).
+  Needs AWS credentials; `transit-api.yaml` deployed.
 
 - `stm_test_feed.py` — polls all three STM feeds 3 times each (**9 requests**, counts against the daily quota),
   prints status, size, refresh behaviour and field coverage, and saves one sample of each feed.
