@@ -17,31 +17,38 @@ No API keys or credentials were shared.
 Claude Code has read access to the whole working directory, which includes the git-ignored `.env`;
 it has not opened that file, and no STM API calls are made from Claude Code sessions (fixtures only).
 
-## 2. Runtime AI (the v2 agent): to be filled in when chosen
+## 2. Runtime AI (the v2 agent)
 
-The v2 agent uses a model to decide how to handle each request (which analytical tools to call).
-Candidates evaluated so far:
+The v2 agent must use a model to decide how to handle each request (which analytical tools to call).
+
+**Current implementation (Nov 23, 2026), not final.** It does **not** meet requirement 4 yet: the three tools
+are called in a fixed order and the model only writes the `explanation`, because Qwen3-0.6B does not emit
+tool calls reliably through llama-cpp-python. The provider for real tool calling is still to be chosen (below).
+
+| Setting | Current value |
+|---|---|
+| Provider / endpoint | Local inference inside the v2 Lambda container (`llama-cpp-python`, OpenBLAS); no external API |
+| Model ID (exact, with version) | Qwen3-0.6B, GGUF `Qwen3-0.6B-Q4_K_M.gguf`, `chat_format="qwen"`, context 2,048 tokens |
+| Where the model file lives | Not in git; CD fetches it from `s3://<data bucket>/models/Qwen3-0.6B-Q4_K_M.gguf` |
+| Fallback | A factual template explanation when the output is empty, unfinished or has `<think>` text (`agent._fallback_explanation`) |
+| Temperature | 0.1 |
+| Max output tokens | 256 |
+| Max tool-calling steps per request | `AGENT_MAX_STEPS=4` (set, unused until tool calling) |
+| Request timeout | Lambda timeout 29 s (API Gateway's limit); 3,008 MB memory |
+| System prompt | `SYSTEM_PROMPT` in `services/api_v2_agent/agent.py` (plus `/no_think` in the user prompt) |
+| Tool definitions | None yet: `route_reliability`, `anomalies`, `alerts` from `libs/transit_core/tools.py` are called directly |
+| API key | None needed (local model) |
+| Per-request usage recorded | LLM calls, input / output tokens, cost ($0: local) in DynamoDB `RequestLog` and CloudWatch logs |
+
+**Candidates for tool calling:**
 
 | Option | Vendor | Cost model | Limits / notes |
 |---|---|---|---|
 | Amazon Bedrock | AWS | Pay per input/output token; no always-free allowance; payable from AWS credits | Same cloud as the rest of the system; IAM authentication, no extra key |
 | OpenRouter, free models (`:free`) | OpenRouter | $0 per token | 20 requests/min; 50 requests/day without credits, 1,000/day after a one-time $10 purchase; free model list changes over time; model must support tool calling |
 
-Fill in once decided:
-
-| Setting | Value |
-|---|---|
-| Provider / endpoint | |
-| Model ID (exact, with version) | |
-| Fallback model(s) | |
-| Temperature | |
-| Max output tokens | |
-| Max tool-calling steps per request | |
-| Request timeout | |
-| System prompt | `services/api_v2_agent/prompts/system.md` (path to create) |
-| Tool definitions | `services/api_v2_agent/tools.py` (path to create) |
-| Where the API key is stored | AWS SSM Parameter Store (never in the repo) |
-| Per-request usage recorded | LLM calls, input tokens, output tokens, cost (DynamoDB `RequestLog` + CloudWatch) |
+When the provider is chosen, update the table above (provider, exact model ID, fallback models, where its key
+is stored: AWS SSM Parameter Store, never the repo).
 
 Version the system prompt and tool definitions in git, like code. A prompt change can change v2's
 behaviour as much as a code change.
