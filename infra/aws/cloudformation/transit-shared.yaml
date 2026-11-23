@@ -104,8 +104,6 @@ Resources:
       TableName: transit-Baselines
       BillingMode: PAY_PER_REQUEST
       DeletionProtectionEnabled: true  # a table can't be deleted until this is turned off
-      PointInTimeRecoverySpecification:  # computed weekly from 56 days of history: restorable, not rebuildable fast
-        PointInTimeRecoveryEnabled: true
       AttributeDefinitions:
       - AttributeName: route_id
         AttributeType: S
@@ -127,8 +125,6 @@ Resources:
       TableName: transit-SegmentDelays
       BillingMode: PAY_PER_REQUEST
       DeletionProtectionEnabled: true  # a table can't be deleted until this is turned off
-      PointInTimeRecoverySpecification:  # computed weekly from 56 days of history: restorable, not rebuildable fast
-        PointInTimeRecoveryEnabled: true
       AttributeDefinitions:
       - AttributeName: route_id
         AttributeType: S
@@ -150,8 +146,6 @@ Resources:
       TableName: transit-Crowding
       BillingMode: PAY_PER_REQUEST
       DeletionProtectionEnabled: true  # a table can't be deleted until this is turned off
-      PointInTimeRecoverySpecification:  # computed weekly from 56 days of history: restorable, not rebuildable fast
-        PointInTimeRecoveryEnabled: true
       AttributeDefinitions:
       - AttributeName: route_id
         AttributeType: S
@@ -173,8 +167,6 @@ Resources:
       TableName: transit-PredictionAccuracy
       BillingMode: PAY_PER_REQUEST
       DeletionProtectionEnabled: true  # a table can't be deleted until this is turned off
-      PointInTimeRecoverySpecification:  # computed weekly from 56 days of history: restorable, not rebuildable fast
-        PointInTimeRecoveryEnabled: true
       AttributeDefinitions:
       - AttributeName: route_id
         AttributeType: S
@@ -220,8 +212,6 @@ Resources:
       TableName: transit-RouteSummary
       BillingMode: PAY_PER_REQUEST
       DeletionProtectionEnabled: true  # a table can't be deleted until this is turned off
-      PointInTimeRecoverySpecification:  # computed weekly from 56 days of history: restorable, not rebuildable fast
-        PointInTimeRecoveryEnabled: true
       AttributeDefinitions:
       - AttributeName: route_id
         AttributeType: S

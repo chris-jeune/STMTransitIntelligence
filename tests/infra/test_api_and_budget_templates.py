@@ -112,13 +112,12 @@ def test_data_bucket_keeps_raw_2_days_and_curated_63():
     assert not any(r.get("Prefix", "").startswith("static") for r in rules.values())  # GTFS versions kept forever
 
 
-def test_tables_cannot_be_deleted_and_computed_ones_are_restorable():
+def test_tables_cannot_be_deleted():
     tables = {v["Properties"]["TableName"]: v["Properties"]
               for v in load("transit-shared.yaml")["Resources"].values() if v["Type"] == "AWS::DynamoDB::Table"}
     assert len(tables) == 9 and all(t["DeletionProtectionEnabled"] is True for t in tables.values())
-    restorable = {n for n, t in tables.items() if t.get("PointInTimeRecoverySpecification", {}).get("PointInTimeRecoveryEnabled")}
-    assert restorable == {"transit-Baselines", "transit-SegmentDelays", "transit-Crowding", "transit-PredictionAccuracy",
-                          "transit-RouteSummary"}
+    # no point-in-time recovery: it is billed per GB-month, and the project stays on free features
+    assert not any("PointInTimeRecoverySpecification" in t for t in tables.values())
 
 
 def test_bucket_refuses_insecure_transport():
@@ -136,3 +135,28 @@ def test_dependabot_covers_every_pinned_ecosystem():
     assert {u["package-ecosystem"] for u in cfg["updates"]} == {"pip", "docker", "github-actions"}
     docker = next(u for u in cfg["updates"] if u["package-ecosystem"] == "docker")
     assert set(docker["directories"]) == {"/services/poller", "/spark", "/services/api_v2_agent"}
+
+
+def test_ecr_keeps_three_images_per_repository():
+    repos = [r for r in load("transit-ecr.yaml")["Resources"].values() if r["Type"] == "AWS::ECR::Repository"]
+    assert len(repos) == 4
+    for r in repos:
+        rule = json.loads(r["Properties"]["LifecyclePolicy"]["LifecyclePolicyText"])["rules"][0]
+        assert rule["selection"]["countType"] == "imageCountMoreThan" and rule["selection"]["countNumber"] == 3
+
+
+def test_ec2_deploy_prunes_unused_images():
+    import yaml
+    from pathlib import Path
+    wf = yaml.safe_load((Path(__file__).resolve().parents[2] / ".github" / "workflows" / "deploy-images.yml").read_text(encoding="utf-8"))
+    script = " ".join(step.get("run", "") for step in wf["jobs"]["update-server"]["steps"])
+    assert script.index("docker compose up -d") < script.index("docker image prune -af")
+
+
+def test_dependabot_only_patches_python_and_images():
+    import yaml
+    from pathlib import Path
+    cfg = yaml.safe_load((Path(__file__).resolve().parents[2] / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    for u in cfg["updates"]:
+        if u["package-ecosystem"] in ("pip", "docker"):
+            assert set(u["ignore"][0]["update-types"]) == {"version-update:semver-major", "version-update:semver-minor"}
