@@ -69,8 +69,15 @@ def test_alarms_use_the_criteria_table_limits():
     assert err["Threshold"] == canary.LIMITS["error_pct"] and err["ComparisonOperator"] == "GreaterThanThreshold"
     assert lat["Threshold"] == canary.LIMITS["p95_ms"] and lat["ExtendedStatistic"] == "p95"
     stats = {m["Id"]: m["MetricStat"]["Metric"] for m in err["Metrics"] if "MetricStat" in m}
-    assert {m["MetricName"] for m in stats.values()} == {"Errors", "Invocations"}
-    assert all(m["Dimensions"][0]["Value"] == {"Ref": "V2FunctionName"} for m in stats.values())
+    assert {m["MetricName"] for m in stats.values()} == {"Errors", "Invocations", "HTTP5xx"}
+    lam = [m for m in stats.values() if m["Namespace"] == "AWS/Lambda"]
+    assert all(m["Dimensions"][0]["Value"] == {"Ref": "V2FunctionName"} for m in lam)
+    # the 5xx the app returns, published by request_log; the alarm and canary.py count it with the same names
+    from libs.transit_core import request_log
+    app = stats["s5xx"]
+    assert (app["Namespace"], app["MetricName"]) == (request_log.METRIC_NAMESPACE, request_log.METRIC_5XX) == canary.APP_METRICS
+    assert app["Dimensions"] == [{"Name": "Version", "Value": "v2"}]
+    assert "(err + s5xx)" in next(m["Expression"] for m in err["Metrics"] if "Expression" in m)
     assert lat["Dimensions"][0]["Value"] == {"Ref": "V2FunctionName"}
 
 

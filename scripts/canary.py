@@ -3,7 +3,7 @@
 Shifts the API Gateway stage canary, measures v2 against the criteria table (CLAUDE.md), and routes all
 traffic back to v1 on any violation. Run the load test (loadtest/locustfile.py) at a fixed rate meanwhile.
 
-  availability  v2 Lambda errors (incl. timeouts) / v2 invocations            <= 2%
+  availability  v2 (HTTP 5xx answers + Lambda errors incl. timeouts) / v2 invocations  <= 2%
   latency       v2 Lambda p95 duration over the window                         <= 15 s
   correctness   share of sampled routes where v2's answer passes the schema    >= 95%
                 and equals v1's in every field but `explanation`
@@ -18,7 +18,9 @@ traffic back to v1 on any violation. Run the load test (loadtest/locustfile.py) 
     python scripts/canary.py smoke                  # after a deploy: both functions answer, no 5xx (CD runs this)
 
 Correctness invokes both functions directly with the same API Gateway event, so those sample calls also
-appear in the Lambda metrics. Latency is the Lambda's own duration (gateway overhead excluded).
+appear in the Lambda metrics. Latency is the Lambda's own duration (gateway overhead excluded). HTTP 5xx comes
+from the Transit/API HTTP5xx metric the apps publish (libs/transit_core/request_log.py): Lambda's Errors alone
+misses a 500 the app returns, which is exactly what fault injection does.
 """
 
 from __future__ import annotations
@@ -41,6 +43,7 @@ V1 = os.getenv("V1_FUNCTION", "transit-api-v1")
 V2 = os.getenv("V2_FUNCTION", "transit-api-v2")
 STAGE = os.getenv("CANARY_STAGE", "prod")
 REQUEST_LOG = os.getenv("TABLE_REQUESTLOG", "transit-RequestLog")
+APP_METRICS = ("Transit/API", "HTTP5xx")  # = request_log.METRIC_NAMESPACE, METRIC_5XX
 STEPS = (10, 25, 50, 100)
 LIMITS = {"error_pct": 2.0, "p95_ms": 15000.0, "correct_pct": 95.0, "cost_usd": 0.01}
 LAMBDA_GB_S_USD, LAMBDA_REQUEST_USD = 0.0000166667, 0.0000002  # x86, us-east-2
@@ -158,13 +161,14 @@ def measure(minutes: int, routes: list[str]) -> Measured:
     start = end - timedelta(minutes=minutes)
     period = minutes * 60
 
-    def q(qid, name, stat):
-        return {"Id": qid, "MetricStat": {"Metric": {"Namespace": "AWS/Lambda", "MetricName": name,
-                "Dimensions": [{"Name": "FunctionName", "Value": V2}]}, "Period": period, "Stat": stat}}
+    def q(qid, name, stat, namespace="AWS/Lambda", dim=("FunctionName", V2)):
+        return {"Id": qid, "MetricStat": {"Metric": {"Namespace": namespace, "MetricName": name,
+                "Dimensions": [{"Name": dim[0], "Value": dim[1]}]}, "Period": period, "Stat": stat}}
     res = cw.get_metric_data(StartTime=start, EndTime=end, MetricDataQueries=[
         q("inv", "Invocations", "Sum"), q("err", "Errors", "Sum"), q("p95", "Duration", "p95"),
-        q("avg", "Duration", "Average")])["MetricDataResults"]
-    val = {r["Id"]: (sum(r["Values"]) if r["Id"] in ("inv", "err") else (r["Values"][0] if r["Values"] else None))
+        q("avg", "Duration", "Average"),
+        q("s5xx", APP_METRICS[1], "Sum", namespace=APP_METRICS[0], dim=("Version", "v2"))])["MetricDataResults"]
+    val = {r["Id"]: (sum(r["Values"]) if r["Id"] in ("inv", "err", "s5xx") else (r["Values"][0] if r["Values"] else None))
            for r in res}
 
     model_cost, logged = 0.0, 0
@@ -188,7 +192,7 @@ def measure(minutes: int, routes: list[str]) -> Measured:
         correct += not problems
         if problems:
             print(f"  route {route}: " + "; ".join(problems[:3]))
-    return Measured(int(val["inv"]), int(val["err"]), val["p95"], correct, len(routes),
+    return Measured(int(val["inv"]), int(val["err"] + val.get("s5xx", 0)), val["p95"], correct, len(routes),
                     compute_cost(val["avg"], memory, model_cost / logged if logged else 0.0))
 
 

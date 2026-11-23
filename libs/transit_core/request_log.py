@@ -7,8 +7,14 @@ status and, for v2, LLM calls, tokens and model cost. `scripts/canary.py evaluat
 Both versions install the same middleware, so the logged fields are identical; the response is untouched
 (the client still cannot tell which version served it). Nothing is written in MOCK_MODE, and a failed write
 is logged, never raised: telemetry must not turn a good answer into a 500.
+
+In Lambda, the middleware also prints one CloudWatch embedded-metric-format line per request: Requests and
+HTTP5xx in namespace Transit/API by Version. Lambda's own Errors metric misses a 5xx the app returns (the
+function itself succeeded), so the canary's availability check and alarm count HTTP5xx + Errors. Four custom
+metrics, inside CloudWatch's free ten.
 """
 
+import json
 import logging
 import os
 import time
@@ -22,7 +28,26 @@ from . import config
 _log = logging.getLogger("transit_core.request_log")
 
 TTL_DAYS = 30
+METRIC_NAMESPACE = "Transit/API"
+METRIC_5XX = "HTTP5xx"
 _table = None
+
+
+def emf_line(version: str, status_code: int, now_ms: Optional[int] = None) -> str:
+    """One embedded-metric-format record: CloudWatch turns it into Requests and HTTP5xx, by Version."""
+    return json.dumps({
+        "_aws": {"Timestamp": now_ms if now_ms is not None else int(time.time() * 1000),
+                 "CloudWatchMetrics": [{"Namespace": METRIC_NAMESPACE, "Dimensions": [["Version"]],
+                                        "Metrics": [{"Name": "Requests", "Unit": "Count"},
+                                                    {"Name": METRIC_5XX, "Unit": "Count"}]}]},
+        "Version": version, "Requests": 1, METRIC_5XX: int(status_code >= 500),
+    })
+
+
+def emit_metric(version: str, status_code: int) -> None:
+    """Print the EMF line, only inside Lambda (tests and local runs stay quiet)."""
+    if os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+        print(emf_line(version, status_code), flush=True)
 
 
 def _get_table():
@@ -74,6 +99,7 @@ def install(app, version: str) -> None:
             status = response.status_code
             return response
         finally:
+            emit_metric(version, status)
             route = request.scope.get("route")
             usage = getattr(request.state, "usage", None) or {}
             log_request(version, getattr(route, "path", request.url.path),
