@@ -68,7 +68,7 @@ Expected:
 
 ```
 ⚠️  transit_core is in MOCK_MODE — returning fake data. ...
-Transit Reliability Intelligence API | 0.1.0
+Transit Reliability Intelligence API | 0.2.0
 ```
 
 The ⚠️ line is expected in mock mode. If absent, `MOCK_MODE` is off —
