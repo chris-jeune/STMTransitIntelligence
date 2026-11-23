@@ -25,13 +25,13 @@ jobs:
           - name: api-v2
             dockerfile: services/api_v2_agent/Dockerfile
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Placeholder model for V2
         if: matrix.name == 'api-v2'
         run: touch services/api_v2_agent/Qwen3-0.6B-Q4_K_M.gguf
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       - name: Build ${{ matrix.name }}
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ${{ matrix.dockerfile }}
