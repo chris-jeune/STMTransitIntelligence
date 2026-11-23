@@ -79,6 +79,7 @@ Resources:
     Properties:
       TableName: transit-LiveState
       BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true  # a table can't be deleted until this is turned off
       AttributeDefinitions:
       - AttributeName: route_id
         AttributeType: S
@@ -102,6 +103,9 @@ Resources:
     Properties:
       TableName: transit-Baselines
       BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true  # a table can't be deleted until this is turned off
+      PointInTimeRecoverySpecification:  # computed weekly from 56 days of history: restorable, not rebuildable fast
+        PointInTimeRecoveryEnabled: true
       AttributeDefinitions:
       - AttributeName: route_id
         AttributeType: S
@@ -122,6 +126,9 @@ Resources:
     Properties:
       TableName: transit-SegmentDelays
       BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true  # a table can't be deleted until this is turned off
+      PointInTimeRecoverySpecification:  # computed weekly from 56 days of history: restorable, not rebuildable fast
+        PointInTimeRecoveryEnabled: true
       AttributeDefinitions:
       - AttributeName: route_id
         AttributeType: S
@@ -142,6 +149,9 @@ Resources:
     Properties:
       TableName: transit-Crowding
       BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true  # a table can't be deleted until this is turned off
+      PointInTimeRecoverySpecification:  # computed weekly from 56 days of history: restorable, not rebuildable fast
+        PointInTimeRecoveryEnabled: true
       AttributeDefinitions:
       - AttributeName: route_id
         AttributeType: S
@@ -162,6 +172,9 @@ Resources:
     Properties:
       TableName: transit-PredictionAccuracy
       BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true  # a table can't be deleted until this is turned off
+      PointInTimeRecoverySpecification:  # computed weekly from 56 days of history: restorable, not rebuildable fast
+        PointInTimeRecoveryEnabled: true
       AttributeDefinitions:
       - AttributeName: route_id
         AttributeType: S
@@ -182,6 +195,7 @@ Resources:
     Properties:
       TableName: transit-Anomalies
       BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true  # a table can't be deleted until this is turned off
       AttributeDefinitions:
       - AttributeName: route_id
         AttributeType: S
@@ -205,6 +219,9 @@ Resources:
     Properties:
       TableName: transit-RouteSummary
       BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true  # a table can't be deleted until this is turned off
+      PointInTimeRecoverySpecification:  # computed weekly from 56 days of history: restorable, not rebuildable fast
+        PointInTimeRecoveryEnabled: true
       AttributeDefinitions:
       - AttributeName: route_id
         AttributeType: S
@@ -221,6 +238,7 @@ Resources:
     Properties:
       TableName: transit-Alerts
       BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true  # a table can't be deleted until this is turned off
       AttributeDefinitions:
       - AttributeName: route_short_name
         AttributeType: S
@@ -244,6 +262,7 @@ Resources:
     Properties:
       TableName: transit-RequestLog
       BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true  # a table can't be deleted until this is turned off
       AttributeDefinitions:
       - AttributeName: request_id
         AttributeType: S
@@ -297,6 +316,25 @@ Resources:
         Value: STMTransitIntelligence
       - Key: Version
         Value: shared
+  # HTTPS only: every client (poller, Spark s3a, Lambda, CLI) already uses TLS; this refuses anything that doesn't.
+  DataBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket:
+        Ref: DataBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+        - Sid: DenyInsecureTransport
+          Effect: Deny
+          Principal: '*'
+          Action: s3:*
+          Resource:
+          - Fn::GetAtt: [DataBucket, Arn]
+          - Fn::Sub: ${DataBucket.Arn}/*
+          Condition:
+            Bool:
+              aws:SecureTransport: 'false'
 Outputs:
   DataBucketName:
     Value:
