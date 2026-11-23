@@ -112,13 +112,12 @@ def test_data_bucket_keeps_raw_2_days_and_curated_63():
     assert not any(r.get("Prefix", "").startswith("static") for r in rules.values())  # GTFS versions kept forever
 
 
-def test_tables_cannot_be_deleted_and_computed_ones_are_restorable():
+def test_tables_cannot_be_deleted():
     tables = {v["Properties"]["TableName"]: v["Properties"]
               for v in load("transit-shared.yaml")["Resources"].values() if v["Type"] == "AWS::DynamoDB::Table"}
     assert len(tables) == 9 and all(t["DeletionProtectionEnabled"] is True for t in tables.values())
-    restorable = {n for n, t in tables.items() if t.get("PointInTimeRecoverySpecification", {}).get("PointInTimeRecoveryEnabled")}
-    assert restorable == {"transit-Baselines", "transit-SegmentDelays", "transit-Crowding", "transit-PredictionAccuracy",
-                          "transit-RouteSummary"}
+    # no point-in-time recovery: it is billed per GB-month, and the project stays on free features
+    assert not any("PointInTimeRecoverySpecification" in t for t in tables.values())
 
 
 def test_bucket_refuses_insecure_transport():
