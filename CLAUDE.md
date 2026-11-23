@@ -294,11 +294,15 @@ Every folder has a README describing its contents and owner.
 - Local `data/` (gitignored): ~4.5 h of raw feeds (Oct 22 03:00–03:20 and 23:00 → Oct 23 02:58 UTC), 5 curated
   hours, static GTFS `20261007130000_26N`.
 - Merged: `transit_core` (#1), pipeline (#2, #5), contract + v1/v2 (#4), infra (#3, #7: CloudFormation, ECR
-  publishing, CD over SSM), stream off S3 (#6). Open: #8 (Anuli: CI on Python 3.12 / Java 17, Spark image
-  `requests`, V2 build check, CD to EC2), waiting for review. Not pushed yet: `feat/batch-schedule` (scheduler,
-  compose parity tests), `feat/canary-gateway` (REST API canary facade, dashboard, alarms, budget stack, S3
-  lifecycle, `scripts/canary.py`, load test), `feat/api-request-log` (RequestLog writes, `transit-` tables and
-  `version` tags in serverless.yml, SnapStart off, v1/v2 unit tests).
+  publishing), stream off S3 (#6), CI fixes + CD of the pipeline images to EC2 over SSM (#8, Nov 23).
+- Open, CI green, waiting for review: #9 `feat/batch-schedule` (scheduler, compose parity tests, docs), #10
+  `feat/canary-gateway` (REST API canary facade, dashboard, alarms, budget stack, S3 lifecycle,
+  `scripts/canary.py`, load test), #11 `feat/api-request-log` (RequestLog writes, v1/v2 unit tests), #12
+  `feat/cd-api` (API CD: `transit-lambdas.yaml`, `deploy-api.yml`; Serverless removed; merge after #10, #11).
+- CD access: the repo secrets are the keys of IAM user `transit-github-deploy` (new project, set Nov 17). Stack
+  `transit-cd` (role `transit-cfn-deploy` + managed policy `transit-github-api-deploy`) deployed Nov 23. IAM's
+  policy simulator reports every action as denied by the project's managed SCP, yet these keys push images
+  fine: the simulator can't evaluate that SCP, so verify with real runs.
 - **Oct 29 cost incident (old project):** Oct 25–29 the stack used $103.83 of credits: S3 requests from the
   streaming job reading S3 (~$25/day; fixed in #6), v2 SnapStart cache ($1.53/day), EC2 ($2.42/day).
 - Left, pipeline (Christian): start the poller on EC2 as early as possible (history only accumulates in real
