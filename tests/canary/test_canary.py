@@ -12,7 +12,7 @@ GOOD = {"route_id": "51", "reliability_score": 0.82, "on_time_pct_7d": 81.5, "ca
 def test_proxy_event_is_a_rest_api_get():
     e = canary.proxy_event("51", stage="prod")
     assert e["httpMethod"] == "GET" and e["path"] == "/routes/51/reliability"
-    assert e["pathParameters"] == {"proxy": "routes/51/reliability"} and e["requestContext"]["stage"] == "prod"
+    assert e["pathParameters"] == {"route_id": "51"} and e["requestContext"]["stage"] == "prod"
 
 
 def test_same_answer_with_other_wording_is_correct():

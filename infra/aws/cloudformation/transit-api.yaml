@@ -38,18 +38,34 @@ Resources:
       Tags:
         - {Key: Project, Value: STMTransitIntelligence}
         - {Key: Component, Value: gateway}
-  ProxyResource:
+  # Only the contract's route is exposed: a catch-all {proxy+} would also reach /_whoami and /docs, which tell
+  # a client which version answered.
+  RoutesResource:
     Type: AWS::ApiGateway::Resource
     Properties:
       RestApiId: !Ref Api
       ParentId: !GetAtt Api.RootResourceId
-      PathPart: '{proxy+}'
-  ProxyMethod:
+      PathPart: routes
+  RouteIdResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref Api
+      ParentId: !Ref RoutesResource
+      PathPart: '{route_id}'
+  ReliabilityResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref Api
+      ParentId: !Ref RouteIdResource
+      PathPart: reliability
+  ReliabilityMethod:
     Type: AWS::ApiGateway::Method
     Properties:
       RestApiId: !Ref Api
-      ResourceId: !Ref ProxyResource
-      HttpMethod: ANY
+      ResourceId: !Ref ReliabilityResource
+      HttpMethod: GET
+      RequestParameters:
+        method.request.path.route_id: true
       AuthorizationType: NONE
       Integration:
         Type: AWS_PROXY
@@ -71,7 +87,7 @@ Resources:
       SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/*/*'
   Deployment:
     Type: AWS::ApiGateway::Deployment
-    DependsOn: ProxyMethod
+    DependsOn: ReliabilityMethod
     Properties:
       RestApiId: !Ref Api
   Stage:

@@ -36,10 +36,26 @@ def test_names_match_the_canary_script():
 
 
 def test_integration_picks_the_function_from_the_stage_variable():
-    integration = R["ProxyMethod"]["Properties"]["Integration"]
+    method = R["ReliabilityMethod"]["Properties"]
+    integration = method["Integration"]
     assert integration["Type"] == "AWS_PROXY" and integration["IntegrationHttpMethod"] == "POST"
     assert "function:${!stageVariables.lambdaName}/invocations" in integration["Uri"]["Fn::Sub"]  # escaped for Sub
-    assert R["ProxyResource"]["Properties"]["PathPart"] == "{proxy+}"
+    assert method["HttpMethod"] == "GET"
+
+
+def test_only_the_contract_route_is_exposed():
+    # a catch-all would let clients reach /_whoami, which names the version that answered
+    resources = {k: v["Properties"] for k, v in of_type(API, "AWS::ApiGateway::Resource").items()}
+    assert sorted(r["PathPart"] for r in resources.values()) == ["reliability", "routes", "{route_id}"]
+    path, node = [], resources["ReliabilityResource"]
+    while True:
+        path.insert(0, node["PathPart"])
+        parent = node["ParentId"]
+        if parent == {"Fn::GetAtt": ["Api", "RootResourceId"]}:
+            break
+        node = resources[parent["Ref"]]
+    assert "/" + "/".join(path) == "/routes/{route_id}/reliability"
+    assert list(of_type(API, "AWS::ApiGateway::Method")) == ["ReliabilityMethod"]
 
 
 def test_the_gateway_may_invoke_both_versions():
@@ -85,3 +101,12 @@ def test_every_budget_alert_reaches_the_whole_team():
     anomaly = budget["Resources"]["AnomalySubscription"]["Properties"]
     assert len(anomaly["Subscribers"]) == 3 and json.loads(anomaly["ThresholdExpression"]["Fn::Sub"].replace(
         "${AnomalyThresholdUsd}", "3"))["Dimensions"]["Values"] == ["3"]
+
+
+def test_data_bucket_keeps_raw_2_days_and_curated_63():
+    bucket = load("transit-shared.yaml")["Resources"]["DataBucket"]["Properties"]
+    rules = {r["Id"]: r for r in bucket["LifecycleConfiguration"]["Rules"]}
+    assert (rules["raw-2-days"]["Prefix"], rules["raw-2-days"]["ExpirationInDays"]) == ("raw/", 2)
+    assert (rules["curated-63-days"]["Prefix"], rules["curated-63-days"]["ExpirationInDays"]) == ("curated/", 63)
+    assert all(r["Status"] == "Enabled" for r in rules.values())
+    assert not any(r.get("Prefix", "").startswith("static") for r in rules.values())  # GTFS versions kept forever

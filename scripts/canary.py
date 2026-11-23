@@ -50,10 +50,11 @@ SAMPLE_ROUTES = ("18", "24", "51", "55", "67", "80", "105", "121", "139", "141",
 def proxy_event(route_id: str, stage: str = STAGE) -> dict[str, Any]:
     """The REST API proxy event API Gateway sends for GET /routes/{route_id}/reliability."""
     path = f"/routes/{route_id}/reliability"
-    return {"resource": "/{proxy+}", "path": path, "httpMethod": "GET", "headers": {"accept": "application/json"},
+    resource = "/routes/{route_id}/reliability"
+    return {"resource": resource, "path": path, "httpMethod": "GET", "headers": {"accept": "application/json"},
             "multiValueHeaders": {"accept": ["application/json"]}, "queryStringParameters": None,
-            "multiValueQueryStringParameters": None, "pathParameters": {"proxy": path[1:]}, "stageVariables": None,
-            "requestContext": {"resourcePath": "/{proxy+}", "httpMethod": "GET", "path": f"/{stage}{path}",
+            "multiValueQueryStringParameters": None, "pathParameters": {"route_id": route_id}, "stageVariables": None,
+            "requestContext": {"resourcePath": resource, "httpMethod": "GET", "path": f"/{stage}{path}",
                                "stage": stage, "requestId": str(uuid.uuid4()), "identity": {"sourceIp": "127.0.0.1"}},
             "body": None, "isBase64Encoded": False}
 
