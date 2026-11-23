@@ -58,7 +58,7 @@ developer would have to rebuild ingestion, storage and metrics. Source: https://
 | Processing pattern | **Lambda architecture** (the pattern, not AWS Lambda): speed layer = Spark Structured Streaming, 5-min micro-batches over a local copy of raw/ (never S3: ~$25/day in requests at 1 min); batch layer = hourly PySpark job | Live metrics stale within a minute; baselines barely change per poll and anomaly detection needs a stable baseline |
 | Operational store | **DynamoDB** (on-demand) | Key lookups for the API |
 | History | **S3 data lake** (raw/curated/static) with tiered retention (raw 2 d, curated 63 d) | Bulk scans by Spark; DynamoDB scans are slow and charged per item; millions of writes/day otherwise. (Alternative: EC2 EBS disk — fewer services but history tied to one instance) |
-| LLM for v2 | **Undecided: Amazon Bedrock or OpenRouter** | See notes below |
+| LLM for v2 | **Qwen3-0.6B (GGUF) inside the v2 Lambda image** (llama-cpp-python), chooses the tools itself | $0 per token, no third party, no key; Bedrock / OpenRouter left open (see notes below) |
 | Secrets | SSM Parameter Store (STM key, LLM key) | |
 | Monitoring | CloudWatch (dashboard + alarms) | |
 | CI/CD | GitHub Actions; Docker | Extra feature |
@@ -93,8 +93,8 @@ Rejected / changed:
   capacity blocks, Glacier/Deep Archive storage classes; EMR and Kinesis need the Paid plan (we use neither).
   EC2 free-tier-eligible types include `m7i-flex.large` (8 GiB, 2 vCPU) → our pipeline box.
   Bedrock: Amazon Nova callable now; Anthropic models authorized but the model agreement is not yet accepted.
-  Budget (new project, console): "COEN 6313 Project", $15/month, alerts at 50% / 80% actual and 100% forecast to
-  one address; no daily budget, no anomaly detection (`transit-budget.yaml` adds both and emails all three). Billing, spend limits and invoices are in AWS Settings, not the Billing console.
+  Budgets: stack `transit-budget` (`transit-monthly` $15 with alerts at 50/80/100% actual and 100% forecast,
+  `transit-daily` $2, anomaly monitor at $3); the console budget "COEN 6313 Project" was deleted Nov 23. Billing, spend limits and invoices are in AWS Settings, not the Billing console.
 
 ## Components
 
@@ -282,43 +282,49 @@ Every folder has a README describing its contents and owner.
 7. API Gateway canary + CloudWatch dashboard/alarms + load test + fault injection.
 
 ## Status (Nov 23, 2026)
-- **New AWS project 727843826233** (us-east-2, profile `stm2`), deployed by Anuli Nov 17–19 from main (`ffc9e0b`):
-  stacks `transit-shared` (VPC, 9 `transit-` DynamoDB tables, bucket `transit-data-727843826233`), `transit-ecr`
-  (poller, spark, api-v1, api-v2 repos; images `ffc9e0b`, v2 `latest`) and `transit-streaming` (EC2
-  `i-0382a85b19dc575cd`, m7i-flex.large, **stopped** since Nov 19 after ~70 min). DynamoDB holds the export of the
-  old project (Baselines 37,325, SegmentDelays 34,775, Crowding 1,117, PredictionAccuracy 798, RouteSummary 165;
-  LiveState, Anomalies, Alerts, RequestLog empty). S3 holds only static GTFS `20261029135439_26N`: no raw data,
-  so the poller never wrote here (no CloudWatch logs to say why). SSM `/transit/stm/api_key` exists. No Lambdas,
-  no API Gateway, no dashboard or alarms; **the bucket has no lifecycle rules** (fixed in `feat/canary-gateway`).
-  Nothing billed in November so far.
+- **AWS project 727843826233** (us-east-2, profile `stm2`). Live stacks:
+  - `transit-shared`: VPC, 9 `transit-` DynamoDB tables (deletion protection), bucket `transit-data-727843826233`
+    with lifecycle rules (raw 2 d, curated 63 d, deploy 30 d, aborted uploads 1 d) and an HTTPS-only policy.
+  - `transit-ecr`: poller, spark, api-v1, api-v2 repos, 3 images kept per repo.
+  - `transit-streaming`: EC2 `i-0382a85b19dc575cd` (m7i-flex.large) **running**: poller writing (the SSM STM key
+    was rejected with HTTP 400 on Nov 19; replaced Nov 23), streaming, and `batch-schedule` (added to
+    `/opt/stm/compose.yaml`; first weekly aggregate Nov 30 07:00 UTC). The stack is behind main: an update would
+    replace the instance (AMI parameter), so it is left as is.
+  - `transit-lambdas`: `transit-api-v1` (zip, python3.12) and `transit-api-v2` (image, 3008 MB, reserved
+    concurrency 20).
+  - `transit-api`: REST API `ltrmgs83c4`, stage `prod`
+    (https://ltrmgs83c4.execute-api.us-east-2.amazonaws.com/prod). Only `GET /routes/{route_id}/reliability`,
+    API key required (`x-api-key`), usage plan 10 rps / burst 20 / 20,000 a day, CORS. Dashboard
+    `transit-canary`, alarms v2 errors > 2% and v2 p95 > 15 s.
+  - `transit-budget` (see cost notes), `transit-cd` (role `transit-cfn-deploy` + policy
+    `transit-github-api-deploy` for IAM user `transit-github-deploy`, whose keys are the repo secrets).
+- DynamoDB still holds the old project's export (Baselines 37,325, SegmentDelays 34,775, Crowding 1,117,
+  PredictionAccuracy 798, RouteSummary 165) until the Nov 30 aggregate rewrites it from new history.
 - Old project 008638004445: closed (credits ran out); only its DynamoDB data was exported.
-- Local `data/` (gitignored): ~4.5 h of raw feeds (Oct 22 03:00–03:20 and 23:00 → Oct 23 02:58 UTC), 5 curated
-  hours, static GTFS `20261007130000_26N`.
-- Merged: `transit_core` (#1), pipeline (#2, #5), contract + v1/v2 (#4), infra (#3, #7: CloudFormation, ECR
-  publishing), stream off S3 (#6), CI fixes + CD of the pipeline images to EC2 over SSM (#8, Nov 23).
-- Open, CI green, waiting for review: #9 `feat/batch-schedule` (scheduler, compose parity tests, docs), #10
-  `feat/canary-gateway` (REST API canary facade, dashboard, alarms, budget stack, S3 lifecycle,
-  `scripts/canary.py`, load test), #11 `feat/api-request-log` (RequestLog writes, v1/v2 unit tests), #12
-  `feat/cd-api` (API CD: `transit-lambdas.yaml`, `deploy-api.yml`; Serverless removed; merge after #10, #11).
-- CD access: the repo secrets are the keys of IAM user `transit-github-deploy` (new project, set Nov 17). Stack
-  `transit-cd` (role `transit-cfn-deploy` + managed policy `transit-github-api-deploy`) deployed Nov 23. IAM's
-  policy simulator reports every action as denied by the project's managed SCP, yet these keys push images
-  fine: the simulator can't evaluate that SCP, so verify with real runs.
+- Local `data/` (gitignored): ~4.5 h of raw feeds (Oct 22–23 UTC), 5 curated hours, static GTFS `20261007130000_26N`.
+- Merged #1–#22; every merged branch deleted (only `main` left). CD: `deploy-images.yml` (pipeline images → EC2
+  over SSM), `deploy-api.yml` (tests, v1 zip, v2 image tested before push, deploy, smoke test), `v2-eval.yml`
+  (runs the real model on v2 pull requests).
+- **v2**: Qwen3-0.6B picks its tools: each step is one JSON action (a remaining tool, or finish with an
+  explanation) constrained by a JSON schema; finish only after `route_reliability`. 5.5–9.4 s per request on
+  Lambda (v1 ~0.1 s), cold start ~10 s, ~$0.0004 per request.
+- Canary criteria final (table below). First promotion run Nov 23 at 2 req/s: 10% passed (p95 14.5 s,
+  correctness 100%, $0.00043/request); p95 is close to the 15 s limit.
 - **Oct 29 cost incident (old project):** Oct 25–29 the stack used $103.83 of credits: S3 requests from the
   streaming job reading S3 (~$25/day; fixed in #6), v2 SnapStart cache ($1.53/day), EC2 ($2.42/day).
-- Left, pipeline (Christian): start the poller on EC2 as early as possible (history only accumulates in real
-  time) and find why it wrote nothing on Nov 19; deploy `batch-schedule`; report sections.
-- Left, APIs (Jeff): v2 still calls tools in a fixed order (`agent.py`: Qwen3-0.6B can't emit tool calls) →
-  needs a tool-calling model (Bedrock / OpenRouter decision); deploy v1/v2 Lambdas. Contract: `active_alerts` /
-  `recent_anomalies` aren't marked required in OpenAPI (V1_TESTING.md 2.4 expects nine required fields).
-- Left, infra (Anuli): deploy the budget stack, then `transit-api.yaml` once the Lambdas exist; load test.
-- Left, team: finalize the canary thresholds; give the PoD and lecturer access to the private repo (only the
-  three of us are collaborators); confirm the contract is on SwaggerHub; rehearse the demo and record the backup
-  video.
-- D4 (Week 12): 15-min talk + live demo (one canary step, one rollback), IEEE report 5–8 pages, source zip.
+- Left:
+  - Finish the canary promotion and run the rollback demo (`canary.py fault on`, run, `fault off`); record
+    the numbers for the report.
+  - SwaggerHub: check the imported spec has `servers` and the API-key scheme, make it public.
+  - Give the PoD and lecturer access to the private repo (only the three of us are collaborators).
+  - Contract: `active_alerts` / `recent_anomalies` aren't marked required in OpenAPI (2 xfail tests).
+  - v1/v2 cost split: cost allocation tags are unavailable (see open questions); cost per request comes from
+    RequestLog and CloudWatch.
+  - D4 (Week 12): 15-min talk + live demo (one canary step, one rollback), backup video, IEEE report 5–8
+    pages, source zip, ai-docs logs.
 
 ## Open questions / assumptions
-- LLM provider (Bedrock vs OpenRouter) — decide before step 6.
+- LLM provider: v2 runs Qwen3-0.6B locally in its Lambda; Bedrock / OpenRouter not chosen.
 - **Cost allocation tags unavailable (decision needed):** `ListCostAllocationTags` fails with "Linked account
   doesn't have access to cost allocation tags" — the project is a member of an AWS-managed organization, and
   tag activation is not among the Billing features listed for the new experience. So `version=v1/v2` tags
