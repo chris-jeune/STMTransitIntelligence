@@ -86,14 +86,15 @@ Rejected / changed:
   for 12 months. EC2 and Bedrock: paid from credits. Public IPv4: ~$0.005/h. **Stop the EC2 instance when idle.**
 - Day one: AWS Budget with alerts (e.g., 50/80/100%), activate cost allocation tags (`component`, `version`)
   in Billing (they only appear in Cost Explorer after activation), IAM user with MFA (don't use root).
-- **Our project (checked Oct 22, 2026, account 008638004445):** new AWS experience, Free plan, $120 credits,
-  plan expires Apr 18, 2027 (after D4). EC2, Lambda, API Gateway, DynamoDB, S3, SSM, CloudWatch, Budgets and
+- **Our project (since Nov 2026): account 727843826233** (CLI profile `stm2`), new AWS experience, Free plan,
+  $139.61 credits on Nov 23, plan expires May 16, 2027. The first project (008638004445, Oct 22) was closed when its
+  credits ran out; what follows was checked there. EC2, Lambda, API Gateway, DynamoDB, S3, SSM, CloudWatch, Budgets and
   Bedrock are all in the Free plan service list and answer in us-east-2. Free-plan SCP blocks Spot instances,
   capacity blocks, Glacier/Deep Archive storage classes; EMR and Kinesis need the Paid plan (we use neither).
   EC2 free-tier-eligible types include `m7i-flex.large` (8 GiB, 2 vCPU) → our pipeline box.
   Bedrock: Amazon Nova callable now; Anthropic models authorized but the model agreement is not yet accepted.
-  Budget "My Monthly Cost Budget": $10/month, email alerts at 50% / 80% / 100% of actual cost, sent only to
-  Anuli (checked Oct 29); no forecast alert, no daily budget, no anomaly detection. Billing, spend limits and invoices are in AWS Settings, not the Billing console.
+  Budget (new project, console): "COEN 6313 Project", $15/month, alerts at 50% / 80% actual and 100% forecast to
+  one address; no daily budget, no anomaly detection (`transit-budget.yaml` adds both and emails all three). Billing, spend limits and invoices are in AWS Settings, not the Billing console.
 
 ## Components
 
@@ -280,25 +281,35 @@ Every folder has a README describing its contents and owner.
 7. API Gateway canary + CloudWatch dashboard/alarms + load test + fault injection.
 
 ## Status (Nov 23, 2026)
-- **AWS project 008638004445 is shut down** (Free-plan credits ran out). Only DynamoDB data was exported;
-  S3 history (raw, curated, static), Lambdas, API Gateway, ECR and the EC2 box are gone. Unverified: whether
-  upgrading the closed project to the Paid plan within ~90 days restores it (check AWS Settings before
-  building a new project). A new project redeploys from `infra/aws/cloudformation/` (shared: VPC, 9 DynamoDB
-  tables incl. RequestLog, S3 bucket; ECR; streaming EC2 + compose).
+- **New AWS project 727843826233** (us-east-2, profile `stm2`), deployed by Anuli Nov 17–19 from main (`ffc9e0b`):
+  stacks `transit-shared` (VPC, 9 `transit-` DynamoDB tables, bucket `transit-data-727843826233`), `transit-ecr`
+  (poller, spark, api-v1, api-v2 repos; images `ffc9e0b`, v2 `latest`) and `transit-streaming` (EC2
+  `i-0382a85b19dc575cd`, m7i-flex.large, **stopped** since Nov 19 after ~70 min). DynamoDB holds the export of the
+  old project (Baselines 37,325, SegmentDelays 34,775, Crowding 1,117, PredictionAccuracy 798, RouteSummary 165;
+  LiveState, Anomalies, Alerts, RequestLog empty). S3 holds only static GTFS `20261029135439_26N`: no raw data,
+  so the poller never wrote here (no CloudWatch logs to say why). SSM `/transit/stm/api_key` exists. No Lambdas,
+  no API Gateway, no dashboard or alarms; **the bucket has no lifecycle rules** (fixed in `feat/canary-gateway`).
+  Nothing billed in November so far.
+- Old project 008638004445: closed (credits ran out); only its DynamoDB data was exported.
 - Local `data/` (gitignored): ~4.5 h of raw feeds (Oct 22 03:00–03:20 and 23:00 → Oct 23 02:58 UTC), 5 curated
-  hours, the archived static GTFS `20261007130000_26N`. Enough to seed demo data, not real baselines.
+  hours, static GTFS `20261007130000_26N`.
 - Merged: `transit_core` (#1), pipeline (#2, #5), contract + v1/v2 (#4), infra (#3, #7: CloudFormation, ECR
   publishing, CD over SSM), stream off S3 (#6). Open: #8 (Anuli: CI on Python 3.12 / Java 17, Spark image
-  `requests`, V2 build check). Branch `feat/batch-schedule`: the batch scheduler (not pushed).
-- **Oct 29 cost incident:** Oct 25–29 the stack used $103.83 of credits: S3 requests from the streaming job
-  reading S3 (~$25/day; fixed in #6), v2 SnapStart cache on versions 8–11 ($1.53/day), EC2 ($2.42/day).
-- Left, pipeline (Christian): restore DynamoDB from the export; re-archive static GTFS; restart the poller as
-  early as possible (history only accumulates in real time); deploy `batch-schedule`; report sections.
+  `requests`, V2 build check, CD to EC2), waiting for review. Not pushed yet: `feat/batch-schedule` (scheduler,
+  compose parity tests), `feat/canary-gateway` (REST API canary facade, dashboard, alarms, budget stack, S3
+  lifecycle, `scripts/canary.py`, load test), `feat/api-request-log` (RequestLog writes, `transit-` tables and
+  `version` tags in serverless.yml, SnapStart off, v1/v2 unit tests).
+- **Oct 29 cost incident (old project):** Oct 25–29 the stack used $103.83 of credits: S3 requests from the
+  streaming job reading S3 (~$25/day; fixed in #6), v2 SnapStart cache ($1.53/day), EC2 ($2.42/day).
+- Left, pipeline (Christian): start the poller on EC2 as early as possible (history only accumulates in real
+  time) and find why it wrote nothing on Nov 19; deploy `batch-schedule`; report sections.
 - Left, APIs (Jeff): v2 still calls tools in a fixed order (`agent.py`: Qwen3-0.6B can't emit tool calls) →
-  needs a tool-calling model (Bedrock / OpenRouter decision); write RequestLog (tokens, cost) per request;
-  SnapStart off. Fault injection exists (`FAULT_INJECT`).
-- Left, infra (Anuli): API Gateway REST API with stage canary (v1/v2 are separate HTTP APIs), CloudWatch
-  dashboard + alarms, load test (`loadtest/` is a README), budget alerts to all three plus a daily budget.
+  needs a tool-calling model (Bedrock / OpenRouter decision); deploy v1/v2 Lambdas. Contract: `active_alerts` /
+  `recent_anomalies` aren't marked required in OpenAPI (V1_TESTING.md 2.4 expects nine required fields).
+- Left, infra (Anuli): deploy the budget stack, then `transit-api.yaml` once the Lambdas exist; load test.
+- Left, team: finalize the canary thresholds; give the PoD and lecturer access to the private repo (only the
+  three of us are collaborators); confirm the contract is on SwaggerHub; rehearse the demo and record the backup
+  video.
 - D4 (Week 12): 15-min talk + live demo (one canary step, one rollback), IEEE report 5–8 pages, source zip.
 
 ## Open questions / assumptions
