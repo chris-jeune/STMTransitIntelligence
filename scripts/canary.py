@@ -14,6 +14,8 @@ traffic back to v1 on any violation. Run the load test (loadtest/locustfile.py) 
     python scripts/canary.py evaluate --minutes 10  # measure the last 10 minutes; exit 1 on a violation
     python scripts/canary.py run                    # 10 -> 25 -> 50 -> 100%, 10 min each, evaluate each step
     python scripts/canary.py rollback               # 0% to v2, stage back on v1
+    python scripts/canary.py fault on|off           # v2 answers 500 to everything (rollback demo) / back to normal
+    python scripts/canary.py smoke                  # after a deploy: both functions answer, no 5xx (CD runs this)
 
 Correctness invokes both functions directly with the same API Gateway event, so those sample calls also
 appear in the Lambda metrics. Latency is the Lambda's own duration (gateway overhead excluded).
@@ -35,8 +37,8 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # contracts/
 
 API_NAME = "transit-reliability-api"
-V1 = os.getenv("V1_FUNCTION", "transit-api-v1-dev-api")
-V2 = os.getenv("V2_FUNCTION", "transit-api-v2-dev-api")
+V1 = os.getenv("V1_FUNCTION", "transit-api-v1")
+V2 = os.getenv("V2_FUNCTION", "transit-api-v2")
 STAGE = os.getenv("CANARY_STAGE", "prod")
 REQUEST_LOG = os.getenv("TABLE_REQUESTLOG", "transit-RequestLog")
 STEPS = (10, 25, 50, 100)
@@ -215,6 +217,26 @@ def promote(apigw, rest_id: str, minutes: int, routes: list[str], measure_fn=mea
     return True
 
 
+def smoke(lam, routes: list[str]) -> bool:
+    """Both versions answer every route without a server error (404 for a route without data is fine)."""
+    ok = True
+    for function in (V1, V2):
+        statuses = [invoke(lam, function, r)["status"] for r in routes]
+        print(f"  {function}: {statuses}")
+        ok &= all(s < 500 for s in statuses)
+    return ok
+
+
+def set_fault(lam, on: bool) -> None:
+    """Flip v2's FAULT_INJECT, keeping its other variables (Lambda replaces the whole map). The next deploy
+    resets it to the stack's FaultInject parameter."""
+    env = lam.get_function_configuration(FunctionName=V2).get("Environment", {}).get("Variables", {})
+    env["FAULT_INJECT"] = "true" if on else "false"
+    lam.update_function_configuration(FunctionName=V2, Environment={"Variables": env})
+    lam.get_waiter("function_updated_v2").wait(FunctionName=V2)
+    print(f"{V2}: FAULT_INJECT={env['FAULT_INJECT']}")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -222,11 +244,20 @@ def main() -> None:
     s = sub.add_parser("set")
     s.add_argument("percent", type=float)
     sub.add_parser("rollback")
+    f = sub.add_parser("fault")
+    f.add_argument("state", choices=["on", "off"])
+    sm = sub.add_parser("smoke")
+    sm.add_argument("--routes", default="51,999", help="routes to call on both functions")
     for name in ("evaluate", "run"):
         e = sub.add_parser(name)
         e.add_argument("--minutes", type=int, default=10, help="window per step (default 10)")
         e.add_argument("--routes", default=",".join(SAMPLE_ROUTES), help="routes to compare v1 and v2 on")
     args = p.parse_args()
+    if args.cmd == "smoke":
+        sys.exit(0 if smoke(_clients()[2], args.routes.split(",")) else 1)
+    if args.cmd == "fault":
+        set_fault(_clients()[2], args.state == "on")
+        return
     apigw = _clients()[0]
     rest_id = api_id(apigw)
 

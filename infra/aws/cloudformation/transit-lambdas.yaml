@@ -1,0 +1,153 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  The two versions of the reliability API as Lambda functions: v1 (microservice, zip) and v2 (AI agent,
+  container image). Separate functions, roles and log groups, tagged version=v1 / version=v2, so their costs
+  and metrics stay apart. Deployed by .github/workflows/deploy-api.yml through the transit-cfn-deploy role
+  (transit-cd.yaml); transit-api.yaml puts the canary facade in front of them.
+Parameters:
+  DataBucketName:
+    Type: String
+    Description: Bucket holding the v1 zip (deploy/api-v1/<sha>.zip), from the transit-shared stack
+  V1CodeKey:
+    Type: String
+    Description: S3 key of the v1 zip, e.g. deploy/api-v1/<sha>.zip
+  V2ImageTag:
+    Type: String
+    Default: latest
+    Description: Tag of the transit-api-v2 image in ECR (the deploy workflow passes the commit sha)
+  TablePrefix:
+    Type: String
+    Default: transit-
+  FaultInject:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: v2 answers every request with a 500 (canary rollback demo); scripts/canary.py fault on|off flips it live
+Resources:
+  V1Role:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: transit-api-v1-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: read-metrics-write-request-log
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}RouteSummary'
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}Anomalies'
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}Alerts'
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}RequestLog'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/transit-api-*:*'
+      Tags:
+        - {Key: Project, Value: STMTransitIntelligence}
+        - {Key: version, Value: v1}
+  V2Role:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: transit-api-v2-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: read-metrics-write-request-log
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}RouteSummary'
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}Anomalies'
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}Alerts'
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}RequestLog'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/transit-api-*:*'
+      Tags:
+        - {Key: Project, Value: STMTransitIntelligence}
+        - {Key: version, Value: v2}
+  V1LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/transit-api-v1
+      RetentionInDays: 14
+  V2LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/transit-api-v2
+      RetentionInDays: 14
+  V1Function:
+    Type: AWS::Lambda::Function
+    DependsOn: V1LogGroup
+    Properties:
+      FunctionName: transit-api-v1
+      Description: Reliability API v1 (deterministic microservice)
+      Runtime: python3.12
+      Handler: v1_main.handler
+      Architectures: [x86_64]
+      MemorySize: 512
+      Timeout: 10
+      Role: !GetAtt V1Role.Arn
+      Code:
+        S3Bucket: !Ref DataBucketName
+        S3Key: !Ref V1CodeKey
+      Environment:
+        Variables:
+          MOCK_MODE: 'false'
+          TABLE_ROUTESUMMARY: !Sub '${TablePrefix}RouteSummary'
+          TABLE_ANOMALIES: !Sub '${TablePrefix}Anomalies'
+          TABLE_ALERTS: !Sub '${TablePrefix}Alerts'
+          TABLE_REQUESTLOG: !Sub '${TablePrefix}RequestLog'
+      Tags:
+        - {Key: Project, Value: STMTransitIntelligence}
+        - {Key: version, Value: v1}
+  V2Function:
+    Type: AWS::Lambda::Function
+    DependsOn: V2LogGroup
+    Properties:
+      FunctionName: transit-api-v2
+      Description: Reliability API v2 (AI agent)
+      PackageType: Image
+      Architectures: [x86_64]
+      MemorySize: 3008
+      Timeout: 29  # API Gateway's integration limit
+      Role: !GetAtt V2Role.Arn
+      Code:
+        ImageUri: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.${AWS::URLSuffix}/transit-api-v2:${V2ImageTag}'
+      Environment:
+        Variables:
+          MOCK_MODE: 'false'
+          TABLE_ROUTESUMMARY: !Sub '${TablePrefix}RouteSummary'
+          TABLE_ANOMALIES: !Sub '${TablePrefix}Anomalies'
+          TABLE_ALERTS: !Sub '${TablePrefix}Alerts'
+          TABLE_REQUESTLOG: !Sub '${TablePrefix}RequestLog'
+          AGENT_MOCK: 'false'
+          AGENT_MAX_STEPS: '4'
+          MODEL_PATH: /var/task/model.gguf
+          FAULT_INJECT: !Ref FaultInject
+      Tags:
+        - {Key: Project, Value: STMTransitIntelligence}
+        - {Key: version, Value: v2}
+Outputs:
+  V1FunctionName:
+    Value: !Ref V1Function
+  V2FunctionName:
+    Value: !Ref V2Function

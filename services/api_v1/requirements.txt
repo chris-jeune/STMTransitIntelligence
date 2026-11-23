@@ -1,0 +1,5 @@
+# v1's runtime dependencies, vendored into its Lambda zip by .github/workflows/deploy-api.yml.
+# boto3 is provided by the Lambda Python runtime. Keep the versions in step with requirements-dev.txt.
+fastapi==0.115.0
+mangum==0.18.0
+pydantic==2.13.0
