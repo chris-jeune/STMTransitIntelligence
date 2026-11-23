@@ -137,6 +137,10 @@ jobs:
         if: steps.model.outputs.found == 'true'
         run: |
           docker push -q "${{ steps.ecr.outputs.registry }}/transit-api-v2:${{ github.sha }}"
+          # also as latest: the model isn't in git, so the newest tested image is where CD and the eval take it
+          # from (ECR keeps only 3 images; an old untouched latest would eventually expire)
+          docker tag "${{ steps.ecr.outputs.registry }}/transit-api-v2:${{ github.sha }}" "${{ steps.ecr.outputs.registry }}/transit-api-v2:latest"
+          docker push -q "${{ steps.ecr.outputs.registry }}/transit-api-v2:latest"
           echo "tag=${{ github.sha }}" >> "$GITHUB_OUTPUT"
 
   deploy:

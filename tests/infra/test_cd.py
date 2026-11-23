@@ -126,6 +126,7 @@ def test_a_new_v2_image_is_tested_before_it_is_pushed():
     test = next(i for i, st in enumerate(steps) if "v2_eval.py" in st.get("run", ""))
     push = next(i for i, st in enumerate(steps) if st.get("id") == "push")
     assert build < test < push and "docker push" in steps[push]["run"]
+    assert 'transit-api-v2:latest"' in steps[push]["run"]  # the model's only home stays current
     assert "--cpus 1.7" in steps[test]["run"] and "--memory 3008m" in steps[test]["run"]
 
 
