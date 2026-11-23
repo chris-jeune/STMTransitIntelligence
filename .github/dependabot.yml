@@ -1,17 +1,25 @@
 # Weekly update PRs for pinned dependencies, grouped per ecosystem so they arrive as a few PRs, not dozens.
 # Security alerts themselves are a repository setting (Settings > Code security > Dependabot alerts).
+# Python packages and base images get patch updates only: minor/major jumps (Python 3.12 -> 3.15 images,
+# PySpark 3.5 -> 4 with its hadoop-aws jars, FastAPI 0.115 -> 0.165) are deliberate upgrades, not weekly chores.
 version: 2
 updates:
   - package-ecosystem: pip
     directories: ["/", "/services/poller", "/services/api_v1"]
     schedule: {interval: weekly}
     open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       python: {patterns: ["*"]}
   - package-ecosystem: docker
     directories: ["/services/poller", "/spark", "/services/api_v2_agent"]
     schedule: {interval: weekly}
     open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       base-images: {patterns: ["*"]}
   - package-ecosystem: github-actions

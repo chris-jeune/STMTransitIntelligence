@@ -151,3 +151,12 @@ def test_ec2_deploy_prunes_unused_images():
     wf = yaml.safe_load((Path(__file__).resolve().parents[2] / ".github" / "workflows" / "deploy-images.yml").read_text(encoding="utf-8"))
     script = " ".join(step.get("run", "") for step in wf["jobs"]["update-server"]["steps"])
     assert script.index("docker compose up -d") < script.index("docker image prune -af")
+
+
+def test_dependabot_only_patches_python_and_images():
+    import yaml
+    from pathlib import Path
+    cfg = yaml.safe_load((Path(__file__).resolve().parents[2] / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    for u in cfg["updates"]:
+        if u["package-ecosystem"] in ("pip", "docker"):
+            assert set(u["ignore"][0]["update-types"]) == {"version-update:semver-major", "version-update:semver-minor"}
