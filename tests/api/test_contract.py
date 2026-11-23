@@ -45,9 +45,6 @@ def test_worsening_route_with_no_alerts(client, request):
 
 # --- 2.4, 2.5: OpenAPI and version identity -----------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, reason="V1_TESTING.md 2.4 expects all nine fields required, but active_alerts and "
-                                        "recent_anomalies use default_factory=list, so OpenAPI lists only seven; "
-                                        "both versions still always send them. Contract decision for Jeff.")
 @pytest.mark.parametrize("client", ["v1", "v2"])
 def test_openapi_requires_all_nine_fields(client, request):
     spec = request.getfixturevalue(client).get("/openapi.json").json()

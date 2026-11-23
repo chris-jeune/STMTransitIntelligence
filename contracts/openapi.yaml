@@ -229,6 +229,8 @@ components:
       - cancel_rate_7d
       - trend
       - computed_at
+      - active_alerts
+      - recent_anomalies
       - explanation
       title: ReliabilityResponse
       description: "Response body for GET /routes/{route_id}/reliability.\n\nContract\
