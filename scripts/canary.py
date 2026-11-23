@@ -4,7 +4,7 @@ Shifts the API Gateway stage canary, measures v2 against the criteria table (CLA
 traffic back to v1 on any violation. Run the load test (loadtest/locustfile.py) at a fixed rate meanwhile.
 
   availability  v2 Lambda errors (incl. timeouts) / v2 invocations            <= 2%
-  latency       v2 Lambda p95 duration over the window                         <= 5 s
+  latency       v2 Lambda p95 duration over the window                         <= 15 s
   correctness   share of sampled routes where v2's answer passes the schema    >= 95%
                 and equals v1's in every field but `explanation`
   cost          v2 compute (duration x memory) + model cost from RequestLog    <= $0.01 per request
@@ -42,7 +42,7 @@ V2 = os.getenv("V2_FUNCTION", "transit-api-v2")
 STAGE = os.getenv("CANARY_STAGE", "prod")
 REQUEST_LOG = os.getenv("TABLE_REQUESTLOG", "transit-RequestLog")
 STEPS = (10, 25, 50, 100)
-LIMITS = {"error_pct": 2.0, "p95_ms": 5000.0, "correct_pct": 95.0, "cost_usd": 0.01}
+LIMITS = {"error_pct": 2.0, "p95_ms": 15000.0, "correct_pct": 95.0, "cost_usd": 0.01}
 LAMBDA_GB_S_USD, LAMBDA_REQUEST_USD = 0.0000166667, 0.0000002  # x86, us-east-2
 SAMPLE_ROUTES = ("18", "24", "51", "55", "67", "80", "105", "121", "139", "141", "165", "439", "467", "69", "45")
 

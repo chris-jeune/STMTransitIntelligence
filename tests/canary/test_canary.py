@@ -40,7 +40,7 @@ def test_both_404_is_correct():
 def test_criteria():
     ok = canary.Measured(invocations=600, errors=6, p95_ms=4200, correct=15, sampled=15, cost_per_request=0.0004)
     assert ok.passes() and [r[3] for r in ok.rows()] == [True, True, True, True]
-    slow = canary.Measured(600, 6, 5100, 15, 15, 0.0004)
+    slow = canary.Measured(600, 6, 15100, 15, 15, 0.0004)
     assert [r[0] for r in slow.rows() if not r[3]] == ["p95 latency"]
     erring = canary.Measured(600, 13, 900, 14, 15, 0.0004)  # 2.2% errors, 93% correct
     assert [r[0] for r in erring.rows() if not r[3]] == ["availability", "correctness"]

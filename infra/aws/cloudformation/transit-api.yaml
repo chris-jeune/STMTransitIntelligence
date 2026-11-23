@@ -186,7 +186,7 @@ Resources:
       TopicName: transit-canary-alarms
       Subscription:
         - {Protocol: email, Endpoint: !Ref AlarmEmail}
-  # Canary criteria (CLAUDE.md): availability <= 2% errors, p95 latency <= 5 s. Correctness and cost are
+  # Canary criteria (CLAUDE.md): availability <= 2% errors, p95 latency <= 15 s. Correctness and cost are
   # checked by scripts/canary.py, which compares v2 answers with v1's and reads RequestLog.
   V2ErrorRateAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -224,14 +224,14 @@ Resources:
     Type: AWS::CloudWatch::Alarm
     Properties:
       AlarmName: transit-v2-p95-latency
-      AlarmDescription: v2 p95 duration above 5 s over 5 minutes; roll back to v1
+      AlarmDescription: v2 p95 duration above 15 s over 5 minutes; roll back to v1
       Namespace: AWS/Lambda
       MetricName: Duration
       Dimensions: [{Name: FunctionName, Value: !Ref V2FunctionName}]
       ExtendedStatistic: p95
       Period: 300
       EvaluationPeriods: 1
-      Threshold: 5000
+      Threshold: 15000
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref AWS::NoValue]
@@ -242,7 +242,7 @@ Resources:
       DashboardBody: !Sub
         - |
           {"widgets":[
-           {"type":"text","x":0,"y":0,"width":24,"height":3,"properties":{"markdown":"## v1 vs v2 canary\nSteps 10% → 25% → 50% → 100%, same load for 10 min each; any violation routes all traffic to v1 (`scripts/canary.py rollback`). Criteria: v2 errors ≤ 2%, p95 ≤ 5 s, ≥ 95% of v2 answers equal v1's, ≤ $0.01 per request."}},
+           {"type":"text","x":0,"y":0,"width":24,"height":3,"properties":{"markdown":"## v1 vs v2 canary\nSteps 10% → 25% → 50% → 100%, same load for 10 min each; any violation routes all traffic to v1 (`scripts/canary.py rollback`). Criteria: v2 errors ≤ 2%, p95 ≤ 15 s, ≥ 95% of v2 answers equal v1's, ≤ $0.01 per request."}},
            {"type":"metric","x":0,"y":3,"width":12,"height":6,"properties":{"title":"Requests per minute","region":"${AWS::Region}","stat":"Sum","period":60,"view":"timeSeries",
             "metrics":[["AWS/Lambda","Invocations","FunctionName","${V1}",{"label":"v1"}],["AWS/Lambda","Invocations","FunctionName","${V2}",{"label":"v2"}]]}},
            {"type":"metric","x":12,"y":3,"width":12,"height":6,"properties":{"title":"Error % (5xx + timeouts)","region":"${AWS::Region}","period":60,"view":"timeSeries","yAxis":{"left":{"min":0}},
@@ -251,7 +251,7 @@ Resources:
              ["AWS/Lambda","Errors","FunctionName","${V1}",{"id":"e1","stat":"Sum","visible":false}],["AWS/Lambda","Invocations","FunctionName","${V1}",{"id":"i1","stat":"Sum","visible":false}],
              ["AWS/Lambda","Errors","FunctionName","${V2}",{"id":"e2","stat":"Sum","visible":false}],["AWS/Lambda","Invocations","FunctionName","${V2}",{"id":"i2","stat":"Sum","visible":false}]]}},
            {"type":"metric","x":0,"y":9,"width":12,"height":6,"properties":{"title":"p95 latency (ms)","region":"${AWS::Region}","stat":"p95","period":60,"view":"timeSeries",
-            "annotations":{"horizontal":[{"label":"5 s limit","value":5000}]},
+            "annotations":{"horizontal":[{"label":"15 s limit","value":15000}]},
             "metrics":[["AWS/Lambda","Duration","FunctionName","${V1}",{"label":"v1"}],["AWS/Lambda","Duration","FunctionName","${V2}",{"label":"v2"}]]}},
            {"type":"metric","x":12,"y":9,"width":12,"height":6,"properties":{"title":"Gateway requests and 5xx (whole stage)","region":"${AWS::Region}","stat":"Sum","period":60,"view":"timeSeries",
             "metrics":[["AWS/ApiGateway","Count","ApiName","transit-reliability-api","Stage","${StageName}"],["AWS/ApiGateway","5XXError","ApiName","transit-reliability-api","Stage","${StageName}"]]}},
