@@ -110,3 +110,29 @@ def test_data_bucket_keeps_raw_2_days_and_curated_63():
     assert (rules["curated-63-days"]["Prefix"], rules["curated-63-days"]["ExpirationInDays"]) == ("curated/", 63)
     assert all(r["Status"] == "Enabled" for r in rules.values())
     assert not any(r.get("Prefix", "").startswith("static") for r in rules.values())  # GTFS versions kept forever
+
+
+def test_tables_cannot_be_deleted_and_computed_ones_are_restorable():
+    tables = {v["Properties"]["TableName"]: v["Properties"]
+              for v in load("transit-shared.yaml")["Resources"].values() if v["Type"] == "AWS::DynamoDB::Table"}
+    assert len(tables) == 9 and all(t["DeletionProtectionEnabled"] is True for t in tables.values())
+    restorable = {n for n, t in tables.items() if t.get("PointInTimeRecoverySpecification", {}).get("PointInTimeRecoveryEnabled")}
+    assert restorable == {"transit-Baselines", "transit-SegmentDelays", "transit-Crowding", "transit-PredictionAccuracy",
+                          "transit-RouteSummary"}
+
+
+def test_bucket_refuses_insecure_transport():
+    policy = load("transit-shared.yaml")["Resources"]["DataBucketPolicy"]["Properties"]["PolicyDocument"]
+    deny = policy["Statement"][0]
+    assert deny["Effect"] == "Deny" and deny["Action"] == "s3:*" and deny["Principal"] == "*"
+    assert deny["Condition"] == {"Bool": {"aws:SecureTransport": "false"}}
+    assert len(deny["Resource"]) == 2  # the bucket and every object in it
+
+
+def test_dependabot_covers_every_pinned_ecosystem():
+    import yaml
+    from pathlib import Path
+    cfg = yaml.safe_load((Path(__file__).resolve().parents[2] / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    assert {u["package-ecosystem"] for u in cfg["updates"]} == {"pip", "docker", "github-actions"}
+    docker = next(u for u in cfg["updates"] if u["package-ecosystem"] == "docker")
+    assert set(docker["directories"]) == {"/services/poller", "/spark", "/services/api_v2_agent"}

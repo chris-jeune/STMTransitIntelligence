@@ -1,0 +1,22 @@
+# Weekly update PRs for pinned dependencies, grouped per ecosystem so they arrive as a few PRs, not dozens.
+# Security alerts themselves are a repository setting (Settings > Code security > Dependabot alerts).
+version: 2
+updates:
+  - package-ecosystem: pip
+    directories: ["/", "/services/poller", "/services/api_v1"]
+    schedule: {interval: weekly}
+    open-pull-requests-limit: 5
+    groups:
+      python: {patterns: ["*"]}
+  - package-ecosystem: docker
+    directories: ["/services/poller", "/spark", "/services/api_v2_agent"]
+    schedule: {interval: weekly}
+    open-pull-requests-limit: 3
+    groups:
+      base-images: {patterns: ["*"]}
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
+    open-pull-requests-limit: 3
+    groups:
+      actions: {patterns: ["*"]}
