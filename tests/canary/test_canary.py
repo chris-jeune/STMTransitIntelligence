@@ -52,3 +52,37 @@ def test_cost_per_request():
     # 2 s at 3008 MB: 2 x 2.9375 GB-s x $0.0000166667 + $0.0000002 + $0.001 of model tokens
     assert abs(canary.compute_cost(2000, 3008, 0.001) - (2 * 3008 / 1024 * 0.0000166667 + 0.0000002 + 0.001)) < 1e-12
     assert canary.compute_cost(None, 512, 0) is None
+
+
+class FakeGateway:
+    """Records the stage the way API Gateway would after each update_stage patch."""
+
+    def __init__(self):
+        self.stage = {"lambdaName": canary.V1, "percent": 0.0}
+        self.history = []
+
+    def update_stage(self, restApiId, stageName, patchOperations):
+        for op in patchOperations:
+            if op["path"] == "/canarySettings/percentTraffic":
+                self.stage["percent"] = float(op["value"])
+            elif op["path"] == "/variables/lambdaName":
+                self.stage["lambdaName"] = op["value"]
+        self.history.append(dict(self.stage))
+
+
+GREEN = canary.Measured(600, 0, 900, 15, 15, 0.0002)
+FAULTY = canary.Measured(600, 600, 900, 0, 15, 0.0002)  # FAULT_INJECT=true: every v2 request 500s
+
+
+def test_full_promotion_moves_every_request_to_v2():
+    gw, holds = FakeGateway(), []
+    assert canary.promote(gw, "api", 10, ["51"], measure_fn=lambda m, r: GREEN, sleep=holds.append)
+    assert [h["percent"] for h in gw.history[:3]] == [10, 25, 50] and holds == [600, 600, 600]
+    assert gw.stage == {"lambdaName": canary.V2, "percent": 0.0}
+
+
+def test_a_violation_rolls_everything_back_to_v1():
+    gw, results = FakeGateway(), iter([GREEN, FAULTY])
+    assert not canary.promote(gw, "api", 10, ["51"], measure_fn=lambda m, r: next(results), sleep=lambda s: None)
+    assert [h["percent"] for h in gw.history[:2]] == [10, 25]  # passed 10%, failed at 25%
+    assert gw.stage == {"lambdaName": canary.V1, "percent": 0.0}

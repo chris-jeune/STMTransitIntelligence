@@ -196,6 +196,24 @@ def report(m: Measured) -> bool:
     return m.passes()
 
 
+def promote(apigw, rest_id: str, minutes: int, routes: list[str], measure_fn=measure, sleep=time.sleep) -> bool:
+    """10 -> 25 -> 50% with a measured hold at each step, then everything to v2. False = rolled back."""
+    for step in STEPS:
+        if step == 100:
+            set_primary(apigw, rest_id, V2)
+            set_percent(apigw, rest_id, 0)
+            print("promoted: all traffic on v2")
+            return True
+        set_percent(apigw, rest_id, step)
+        print(f"holding {minutes} min at {step}% (keep the load test running)")
+        sleep(minutes * 60)
+        if not report(measure_fn(minutes, routes)):
+            rollback(apigw, rest_id)
+            print(f"violation at {step}%: rolled back, all traffic on v1")
+            return False
+    return True
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -223,19 +241,7 @@ def main() -> None:
     elif args.cmd == "evaluate":
         sys.exit(0 if report(measure(args.minutes, args.routes.split(","))) else 1)
     else:
-        for step in STEPS:
-            if step == 100:
-                set_primary(apigw, rest_id, V2)
-                set_percent(apigw, rest_id, 0)
-                print("promoted: all traffic on v2")
-                return
-            set_percent(apigw, rest_id, step)
-            print(f"holding {args.minutes} min at {step}% (keep the load test running)")
-            time.sleep(args.minutes * 60)
-            if not report(measure(args.minutes, args.routes.split(","))):
-                rollback(apigw, rest_id)
-                print(f"violation at {step}%: rolled back, all traffic on v1")
-                sys.exit(1)
+        sys.exit(0 if promote(apigw, rest_id, args.minutes, args.routes.split(",")) else 1)
 
 
 if __name__ == "__main__":

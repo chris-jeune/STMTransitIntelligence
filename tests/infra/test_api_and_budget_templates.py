@@ -1,0 +1,87 @@
+"""The canary facade and the cost guard rails, checked at the level that matters for the demo: v1 by default,
+v2 only through the canary, alarms at the criteria-table limits, every budget alert reaching the team."""
+
+import json
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import canary  # noqa: E402
+from cfn import load  # noqa: E402
+
+API = load("transit-api.yaml")
+R = API["Resources"]
+
+
+def of_type(template, kind):
+    return {k: v for k, v in template["Resources"].items() if v["Type"] == kind}
+
+
+def test_stage_serves_v1_and_the_canary_overrides_to_v2():
+    stage = R["Stage"]["Properties"]
+    assert stage["Variables"] == {"lambdaName": {"Ref": "V1FunctionName"}}
+    canary_setting = stage["CanarySetting"]
+    assert canary_setting["StageVariableOverrides"] == {"lambdaName": {"Ref": "V2FunctionName"}}
+    assert canary_setting["PercentTraffic"] == {"Ref": "CanaryPercent"} and API["Parameters"]["CanaryPercent"]["Default"] == 0
+    assert canary_setting["UseStageCache"] is False
+
+
+def test_names_match_the_canary_script():
+    assert R["Api"]["Properties"]["Name"] == canary.API_NAME
+    assert API["Parameters"]["V1FunctionName"]["Default"] == canary.V1
+    assert API["Parameters"]["V2FunctionName"]["Default"] == canary.V2
+    assert API["Parameters"]["StageName"]["Default"] == canary.STAGE
+
+
+def test_integration_picks_the_function_from_the_stage_variable():
+    integration = R["ProxyMethod"]["Properties"]["Integration"]
+    assert integration["Type"] == "AWS_PROXY" and integration["IntegrationHttpMethod"] == "POST"
+    assert "function:${!stageVariables.lambdaName}/invocations" in integration["Uri"]["Fn::Sub"]  # escaped for Sub
+    assert R["ProxyResource"]["Properties"]["PathPart"] == "{proxy+}"
+
+
+def test_the_gateway_may_invoke_both_versions():
+    permissions = of_type(API, "AWS::Lambda::Permission").values()
+    assert sorted(p["Properties"]["FunctionName"]["Ref"] for p in permissions) == ["V1FunctionName", "V2FunctionName"]
+    assert all(p["Properties"]["Principal"] == "apigateway.amazonaws.com" for p in permissions)
+
+
+def test_alarms_use_the_criteria_table_limits():
+    err, lat = R["V2ErrorRateAlarm"]["Properties"], R["V2LatencyAlarm"]["Properties"]
+    assert err["Threshold"] == canary.LIMITS["error_pct"] and err["ComparisonOperator"] == "GreaterThanThreshold"
+    assert lat["Threshold"] == canary.LIMITS["p95_ms"] and lat["ExtendedStatistic"] == "p95"
+    stats = {m["Id"]: m["MetricStat"]["Metric"] for m in err["Metrics"] if "MetricStat" in m}
+    assert {m["MetricName"] for m in stats.values()} == {"Errors", "Invocations"}
+    assert all(m["Dimensions"][0]["Value"] == {"Ref": "V2FunctionName"} for m in stats.values())
+    assert lat["Dimensions"][0]["Value"] == {"Ref": "V2FunctionName"}
+
+
+def test_dashboard_body_is_valid_json_with_v1_and_v2():
+    body, values = R["Dashboard"]["Properties"]["DashboardBody"]["Fn::Sub"]
+    filled = re.sub(r"\$\{([^}!]+)\}", lambda m: "x" if m.group(1) in values or "::" in m.group(1) else m.group(0), body)
+    widgets = json.loads(filled)["widgets"]
+    assert len(widgets) == 6
+    names = {w["properties"].get("title") for w in widgets}
+    assert {"Requests per minute", "Error % (5xx + timeouts)", "p95 latency (ms)", "Canary alarms"} <= names
+    assert set(re.findall(r"\$\{([^}]+)\}", body)) - set(values) == {"AWS::Region", "StageName"}
+
+
+def test_every_budget_alert_reaches_the_whole_team():
+    budget = load("transit-budget.yaml")
+    budgets = of_type(budget, "AWS::Budgets::Budget")
+    assert {b["Properties"]["Budget"]["TimeUnit"] for b in budgets.values()} == {"MONTHLY", "DAILY"}
+    thresholds = []
+    for b in budgets.values():
+        for n in b["Properties"]["NotificationsWithSubscribers"]:
+            subs = n["Subscribers"]
+            assert subs[0] == {"SubscriptionType": "EMAIL", "Address": {"Ref": "Email1"}}
+            assert [s["Fn::If"][0] for s in subs[1:]] == ["HasEmail2", "HasEmail3"]
+            thresholds.append((b["Properties"]["Budget"]["TimeUnit"], n["Notification"]["NotificationType"],
+                               n["Notification"]["Threshold"]))
+    assert sorted(thresholds) == [("DAILY", "ACTUAL", 100), ("MONTHLY", "ACTUAL", 50), ("MONTHLY", "ACTUAL", 80),
+                                  ("MONTHLY", "ACTUAL", 100), ("MONTHLY", "FORECASTED", 100)]
+    anomaly = budget["Resources"]["AnomalySubscription"]["Properties"]
+    assert len(anomaly["Subscribers"]) == 3 and json.loads(anomaly["ThresholdExpression"]["Fn::Sub"].replace(
+        "${AnomalyThresholdUsd}", "3"))["Dimensions"]["Values"] == ["3"]
