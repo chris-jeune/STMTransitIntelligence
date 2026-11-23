@@ -113,5 +113,23 @@ def test_v2_eval_runs_the_pr_agent_in_a_lambda_sized_container():
     wf = yaml.safe_load((ROOT / ".github" / "workflows" / "v2-eval.yml").read_text(encoding="utf-8"))
     run = " ".join(s.get("run", "") for s in wf["jobs"]["eval"]["steps"])
     assert "--cpus 1.7" in run and "--memory 3008m" in run and "MOCK_MODE=true" in run
-    assert "services/api_v2_agent/agent.py:/var/task/api_v2_agent/agent.py:ro" in run
+    assert "docker cp" in run and "/var/task/model.gguf" in run  # model from the deployed image
+    build = next(s for s in wf["jobs"]["eval"]["steps"] if str(s.get("uses", "")).startswith("docker/build-push-action"))
+    assert build["with"]["push"] is False and build["with"]["tags"] == "transit-api-v2:pr"  # the PR's own image
     assert "services/api_v2_agent/**" in wf[True]["pull_request"]["paths"]
+
+
+def test_a_new_v2_image_is_tested_before_it_is_pushed():
+    steps = WORKFLOW["jobs"]["build-v2"]["steps"]
+    build = next(i for i, st in enumerate(steps) if str(st.get("uses", "")).startswith("docker/build-push-action"))
+    assert steps[build]["with"]["push"] is False and steps[build]["with"]["load"] is True
+    test = next(i for i, st in enumerate(steps) if "v2_eval.py" in st.get("run", ""))
+    push = next(i for i, st in enumerate(steps) if st.get("id") == "push")
+    assert build < test < push and "docker push" in steps[push]["run"]
+    assert "--cpus 1.7" in steps[test]["run"] and "--memory 3008m" in steps[test]["run"]
+
+
+def test_llama_cpp_is_built_for_any_lambda_cpu():
+    dockerfile = (ROOT / "services" / "api_v2_agent" / "Dockerfile").read_text(encoding="utf-8")
+    cmake = next(line for line in dockerfile.splitlines() if line.startswith("ENV CMAKE_ARGS="))
+    assert "-DGGML_NATIVE=OFF" in cmake and "-DGGML_AVX2=ON" in cmake

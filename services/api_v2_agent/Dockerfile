@@ -9,7 +9,10 @@ RUN dnf install -y \
         git \
     && dnf clean all
 
-ENV CMAKE_ARGS="-DGGML_BLAS=ON -DGGML_BLAS_VENDOR=OpenBLAS"
+# GGML_NATIVE=OFF: by default llama.cpp compiles for the build machine's CPU (here a GitHub runner), and
+# Lambda's CPUs may lack those instructions: the image then dies at init (Runtime.ExitError). Target the
+# x86 features every Lambda CPU has instead.
+ENV CMAKE_ARGS="-DGGML_BLAS=ON -DGGML_BLAS_VENDOR=OpenBLAS -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON"
 RUN pip install --no-cache-dir llama-cpp-python>=0.3.0
 
 
