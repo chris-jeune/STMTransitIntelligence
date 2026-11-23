@@ -62,8 +62,9 @@ def test_the_model_chooses_the_tools_and_when_to_stop(monkeypatch):
     assert out["tool_results"]["route_reliability"]["on_time_pct_7d"] == 91.2  # numbers come from the tool
     assert out["tool_results"]["anomalies"]["anomalies"]  # not chosen, still filled for the contract
     # the model saw each tool's result before choosing the next step
-    assert "route_reliability result: trend improving" in llm.calls[1]["messages"][-1]["content"]
-    assert "1 active alert(s), causes: CONSTRUCTION" in llm.calls[2]["messages"][-1]["content"]
+    assert llm.calls[1]["messages"][-1]["content"] == (
+        "route_reliability result: trend improving, on-time performance high, cancellations occasional")
+    assert llm.calls[2]["messages"][-1]["content"] == "alerts result: active alerts: yes (construction)"
 
 
 def test_finish_is_offered_only_after_route_reliability(monkeypatch):
@@ -181,3 +182,16 @@ def test_only_active_alerts_and_recent_anomalies(real_db):
 def test_a_missing_table_degrades_to_empty(real_db, monkeypatch):
     monkeypatch.setenv("TABLE_ALERTS", "no-such-table")
     assert db.fetch_active_alerts("42") == []
+
+
+def test_the_model_never_sees_numbers():
+    import re
+    for name, result in (("route_reliability", tools.route_reliability("51")), ("alerts", tools.alerts("42")),
+                         ("anomalies", tools.anomalies("42"))):
+        assert not re.search(r"\d", agent._summarize(name, result)), name
+
+
+def test_an_explanation_without_final_period_is_kept(monkeypatch):
+    out, _ = run(monkeypatch, "42", '{"action": "route_reliability"}',
+                 '{"action": "finish", "explanation": "Route 42 is mostly on time"}')
+    assert out["explanation"] == "Route 42 is mostly on time."

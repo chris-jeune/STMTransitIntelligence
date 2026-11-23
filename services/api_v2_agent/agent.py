@@ -78,6 +78,7 @@ def _get_llm():
             n_ctx=N_CTX,
             n_threads=N_THREADS,
             chat_format="qwen",
+            use_mmap=False,  # one sequential read: Lambda loads image files lazily, random mmap reads stall
             verbose=False,
         )
 
@@ -199,21 +200,25 @@ AGENT_PROMPT = (
 )
 
 
+def _band(value: float, high: float, low: float, words: tuple[str, str, str]) -> str:
+    return words[0] if value >= high else words[1] if value >= low else words[2]
+
+
 def _summarize(name: str, result: dict[str, Any]) -> str:
-    """Short text of a tool result for the model's next step (small prompts keep each step fast)."""
+    """A tool result in words for the model's next step: short prompts keep each step fast, and with no
+    numbers to repeat, the explanation stays qualitative (the response's numbers come from the tools)."""
     if "error" in result:
         return result["error"]
     if name == "route_reliability":
-        return (f"trend {result['trend']}, on time {result['on_time_pct_7d']:.1f}%, "
-                f"cancellations {result['cancel_rate_7d'] * 100:.1f}%, "
-                f"reliability score {result['reliability_score']:.2f}")
+        on_time = _band(result["on_time_pct_7d"], 90, 75, ("high", "moderate", "low"))
+        cancels = _band(result["cancel_rate_7d"], 0.05, 0.01, ("frequent", "occasional", "rare"))
+        return f"trend {result['trend']}, on-time performance {on_time}, cancellations {cancels}"
     if name == "alerts":
         items = result.get("alerts", [])
-        causes = sorted({a.get("cause") or "unspecified" for a in items})
-        return f"{len(items)} active alert(s)" + (f", causes: {', '.join(causes)}" if items else "")
+        causes = sorted({str(a.get("cause") or "unspecified").lower() for a in items})
+        return f"active alerts: {'yes (' + ', '.join(causes) + ')' if items else 'none'}"
     items = result.get("anomalies", [])
-    worst = max((abs(a.get("z_score", 0)) for a in items), default=0)
-    return f"{len(items)} anomaly(ies) in 24 h" + (f", strongest z-score {worst:.1f}" if items else "")
+    return f"unusual delays in the last day: {'yes' if items else 'none'}"
 
 
 def _decide(llm, messages: list[dict[str, str]], allowed: list[str]) -> tuple[dict[str, Any], int, int]:
@@ -266,7 +271,9 @@ def _run_real(route_id: str) -> dict[str, Any]:
         if action not in allowed:
             break
         if action == "finish":
-            raw_explanation = str(decision.get("explanation") or "")
+            raw_explanation = str(decision.get("explanation") or "").strip()
+            if raw_explanation and raw_explanation[-1] not in ".!?":
+                raw_explanation += "."  # complete JSON string, just no final period
             break
 
         result = TOOLS[action][1](route_id)
@@ -314,6 +321,12 @@ def _run_real(route_id: str) -> dict[str, Any]:
         "cost_usd": 0.0,
         "mocked": False,
     }
+
+
+# ─── Load the model during Lambda init ────────────────────────────
+
+if not AGENT_MOCK and os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+    _get_llm()
 
 
 # ─── Public entry point ───────────────────────────────────────────
