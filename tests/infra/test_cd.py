@@ -57,7 +57,9 @@ def test_functions_read_the_prefixed_tables_and_only_write_request_log():
 
 
 def test_github_keys_reach_iam_only_through_the_deploy_role():
-    stmts = statements(CD["Resources"]["GithubDeployPolicy"]["Properties"]["PolicyDocument"])
+    policy = CD["Resources"]["GithubDeployPolicy"]
+    assert policy["Type"] == "AWS::IAM::ManagedPolicy"  # inline user policies share a 2,048-byte limit
+    stmts = statements(policy["Properties"]["PolicyDocument"])
     iam = [s for s in stmts if any(str(a).startswith("iam:") for a in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"]))]
     assert len(iam) == 1 and iam[0]["Action"] == "iam:PassRole"
     assert iam[0]["Resource"] == {"Fn::GetAtt": ["CfnDeployRole", "Arn"]}

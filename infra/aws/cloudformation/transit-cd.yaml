@@ -115,10 +115,13 @@ Resources:
       Tags:
         - {Key: Project, Value: STMTransitIntelligence}
         - {Key: Component, Value: cd}
+  # A managed policy, not an inline one: all inline policies of a user share a 2,048-byte limit, which the
+  # user's existing ecr-push and ssm-deploy policies nearly fill.
   GithubDeployPolicy:
-    Type: AWS::IAM::Policy
+    Type: AWS::IAM::ManagedPolicy
     Properties:
-      PolicyName: api-deploy
+      ManagedPolicyName: transit-github-api-deploy
+      Description: Lets the GitHub deploy user run the API stacks through transit-cfn-deploy
       Users: [!Ref GithubDeployUser]
       PolicyDocument:
         Version: '2012-10-17'
@@ -189,3 +192,5 @@ Resources:
 Outputs:
   CfnDeployRoleArn:
     Value: !GetAtt CfnDeployRole.Arn
+  GithubDeployPolicyArn:
+    Value: !Ref GithubDeployPolicy
