@@ -22,7 +22,7 @@ _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if os.path.isdir(os.path.join(_ROOT, "libs")) and _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from mangum import Mangum
 
 from contracts.schemas import (
@@ -32,6 +32,7 @@ from contracts.schemas import (
     ErrorResponse,
 )
 from libs import transit_core
+from libs.transit_core import request_log
 
 from .agent import run_agent, AGENT_MOCK
 
@@ -47,6 +48,7 @@ app = FastAPI(
         "Served by v1 (microservice) and v2 (AI agent)."
     ),
 )
+request_log.install(app, "v2")  # one RequestLog item per request (latency, status, tokens, cost)
 
 
 @app.get(
@@ -58,7 +60,7 @@ app = FastAPI(
     },
     summary="Get reliability metrics for a route",
 )
-def get_reliability(route_id: str) -> ReliabilityResponse:
+def get_reliability(route_id: str, request: Request) -> ReliabilityResponse:
     # Fault-injection switch (env var only, so the OpenAPI spec stays
     # byte-identical to v1's). Flip to "true" on the Lambda to demo the
     # canary rollback; every request then 500s until you flip it back.
@@ -69,6 +71,7 @@ def get_reliability(route_id: str) -> ReliabilityResponse:
     # ── run the agent ────────────────────────────────────────────────
     agent_out = run_agent(route_id)
     tools = agent_out["tool_results"]
+    request.state.usage = agent_out  # llm_calls, tokens_in, tokens_out, cost_usd -> RequestLog
 
     # ── 1. metrics: source of truth for numeric fields ──────────────
     metrics = tools.get("route_reliability")
