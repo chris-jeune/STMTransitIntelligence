@@ -1,0 +1,54 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import canary  # noqa: E402
+
+GOOD = {"route_id": "51", "reliability_score": 0.82, "on_time_pct_7d": 81.5, "cancel_rate_7d": 0.01,
+        "trend": "stable", "computed_at": "2026-11-23T07:00:00Z", "active_alerts": [], "recent_anomalies": [],
+        "explanation": "Route 51 is mostly on time."}
+
+
+def test_proxy_event_is_a_rest_api_get():
+    e = canary.proxy_event("51", stage="prod")
+    assert e["httpMethod"] == "GET" and e["path"] == "/routes/51/reliability"
+    assert e["pathParameters"] == {"proxy": "routes/51/reliability"} and e["requestContext"]["stage"] == "prod"
+
+
+def test_same_answer_with_other_wording_is_correct():
+    v2 = dict(GOOD, explanation="Expect a reliable trip on the 51.")
+    assert canary.compare({"status": 200, "body": GOOD}, {"status": 200, "body": v2}) == []
+
+
+def test_a_different_number_or_status_is_wrong():
+    v2 = dict(GOOD, on_time_pct_7d=80.0)
+    assert canary.compare({"status": 200, "body": GOOD}, {"status": 200, "body": v2}) == ["on_time_pct_7d: 80.0 vs v1 81.5"]
+    assert canary.compare({"status": 200, "body": GOOD}, {"status": 500, "body": {}}) == ["status 500 vs v1 200"]
+
+
+def test_v2_body_must_pass_the_schema():
+    v2 = dict(GOOD, reliability_score=1.7)
+    bad = canary.compare({"status": 200, "body": dict(GOOD, reliability_score=1.7)}, {"status": 200, "body": v2})
+    assert len(bad) == 1 and bad[0].startswith("schema:")
+
+
+def test_both_404_is_correct():
+    nf = {"status": 404, "body": {"detail": "No data for route 999"}}
+    assert canary.compare(nf, dict(nf)) == []
+
+
+def test_criteria():
+    ok = canary.Measured(invocations=600, errors=6, p95_ms=4200, correct=15, sampled=15, cost_per_request=0.0004)
+    assert ok.passes() and [r[3] for r in ok.rows()] == [True, True, True, True]
+    slow = canary.Measured(600, 6, 5100, 15, 15, 0.0004)
+    assert [r[0] for r in slow.rows() if not r[3]] == ["p95 latency"]
+    erring = canary.Measured(600, 13, 900, 14, 15, 0.0004)  # 2.2% errors, 93% correct
+    assert [r[0] for r in erring.rows() if not r[3]] == ["availability", "correctness"]
+    idle = canary.Measured(0, 0, None, 15, 15, None)
+    assert not idle.passes()
+
+
+def test_cost_per_request():
+    # 2 s at 3008 MB: 2 x 2.9375 GB-s x $0.0000166667 + $0.0000002 + $0.001 of model tokens
+    assert abs(canary.compute_cost(2000, 3008, 0.001) - (2 * 3008 / 1024 * 0.0000166667 + 0.0000002 + 0.001)) < 1e-12
+    assert canary.compute_cost(None, 512, 0) is None
