@@ -1,0 +1,200 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Strangler facade for the reliability API: one API Gateway REST API stage in front of the v1 and v2
+  Lambda functions, with a stage canary that sends a share of traffic to v2, plus the canary dashboard
+  and alarms. The stage variable lambdaName picks the function; the canary overrides it to v2, so both
+  versions answer the same URLs and a client cannot tell which one served it.
+  Shift traffic with scripts/canary.py, not by redeploying this stack.
+Parameters:
+  V1FunctionName:
+    Type: String
+    Default: transit-api-v1-dev-api
+  V2FunctionName:
+    Type: String
+    Default: transit-api-v2-dev-api
+  StageName:
+    Type: String
+    Default: prod
+  CanaryPercent:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    MaxValue: 100
+    Description: Initial share of requests sent to v2 (scripts/canary.py changes it afterwards)
+  AlarmEmail:
+    Type: String
+    Default: ''
+    Description: Optional address for canary alarm emails (the subscription must be confirmed)
+Conditions:
+  HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, '']]
+Resources:
+  Api:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: transit-reliability-api
+      Description: Transit Reliability Intelligence API (v1 / v2 canary)
+      EndpointConfiguration:
+        Types: [REGIONAL]
+      Tags:
+        - {Key: Project, Value: STMTransitIntelligence}
+        - {Key: Component, Value: gateway}
+  # Only the contract's route is exposed: a catch-all {proxy+} would also reach /_whoami and /docs, which tell
+  # a client which version answered.
+  RoutesResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref Api
+      ParentId: !GetAtt Api.RootResourceId
+      PathPart: routes
+  RouteIdResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref Api
+      ParentId: !Ref RoutesResource
+      PathPart: '{route_id}'
+  ReliabilityResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref Api
+      ParentId: !Ref RouteIdResource
+      PathPart: reliability
+  ReliabilityMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref ReliabilityResource
+      HttpMethod: GET
+      RequestParameters:
+        method.request.path.route_id: true
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${!stageVariables.lambdaName}/invocations'
+  V1InvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref V1FunctionName
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/*/*'
+  V2InvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref V2FunctionName
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/*/*'
+  Deployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn: ReliabilityMethod
+    Properties:
+      RestApiId: !Ref Api
+  Stage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      RestApiId: !Ref Api
+      StageName: !Ref StageName
+      DeploymentId: !Ref Deployment
+      Variables:
+        lambdaName: !Ref V1FunctionName
+      CanarySetting:
+        DeploymentId: !Ref Deployment
+        PercentTraffic: !Ref CanaryPercent
+        StageVariableOverrides:
+          lambdaName: !Ref V2FunctionName
+        UseStageCache: false
+      Tags:
+        - {Key: Project, Value: STMTransitIntelligence}
+        - {Key: Component, Value: gateway}
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Condition: HasAlarmEmail
+    Properties:
+      TopicName: transit-canary-alarms
+      Subscription:
+        - {Protocol: email, Endpoint: !Ref AlarmEmail}
+  # Canary criteria (CLAUDE.md): availability <= 2% errors, p95 latency <= 5 s. Correctness and cost are
+  # checked by scripts/canary.py, which compares v2 answers with v1's and reads RequestLog.
+  V2ErrorRateAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: transit-v2-error-rate
+      AlarmDescription: v2 errors (incl. timeouts) above 2% of invocations over 5 minutes; roll back to v1
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: 2
+      EvaluationPeriods: 1
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref AWS::NoValue]
+      Metrics:
+        - Id: rate
+          Expression: IF(inv > 0, 100 * err / inv, 0)
+          Label: v2 error %
+        - Id: err
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/Lambda
+              MetricName: Errors
+              Dimensions: [{Name: FunctionName, Value: !Ref V2FunctionName}]
+            Period: 300
+            Stat: Sum
+        - Id: inv
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/Lambda
+              MetricName: Invocations
+              Dimensions: [{Name: FunctionName, Value: !Ref V2FunctionName}]
+            Period: 300
+            Stat: Sum
+  V2LatencyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: transit-v2-p95-latency
+      AlarmDescription: v2 p95 duration above 5 s over 5 minutes; roll back to v1
+      Namespace: AWS/Lambda
+      MetricName: Duration
+      Dimensions: [{Name: FunctionName, Value: !Ref V2FunctionName}]
+      ExtendedStatistic: p95
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5000
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref AWS::NoValue]
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: transit-canary
+      DashboardBody: !Sub
+        - |
+          {"widgets":[
+           {"type":"text","x":0,"y":0,"width":24,"height":3,"properties":{"markdown":"## v1 vs v2 canary\nSteps 10% → 25% → 50% → 100%, same load for 10 min each; any violation routes all traffic to v1 (`scripts/canary.py rollback`). Criteria: v2 errors ≤ 2%, p95 ≤ 5 s, ≥ 95% of v2 answers equal v1's, ≤ $0.01 per request."}},
+           {"type":"metric","x":0,"y":3,"width":12,"height":6,"properties":{"title":"Requests per minute","region":"${AWS::Region}","stat":"Sum","period":60,"view":"timeSeries",
+            "metrics":[["AWS/Lambda","Invocations","FunctionName","${V1}",{"label":"v1"}],["AWS/Lambda","Invocations","FunctionName","${V2}",{"label":"v2"}]]}},
+           {"type":"metric","x":12,"y":3,"width":12,"height":6,"properties":{"title":"Error % (5xx + timeouts)","region":"${AWS::Region}","period":60,"view":"timeSeries","yAxis":{"left":{"min":0}},
+            "annotations":{"horizontal":[{"label":"2% limit","value":2}]},
+            "metrics":[[{"expression":"IF(i1>0,100*e1/i1,0)","label":"v1","id":"r1"}],[{"expression":"IF(i2>0,100*e2/i2,0)","label":"v2","id":"r2"}],
+             ["AWS/Lambda","Errors","FunctionName","${V1}",{"id":"e1","stat":"Sum","visible":false}],["AWS/Lambda","Invocations","FunctionName","${V1}",{"id":"i1","stat":"Sum","visible":false}],
+             ["AWS/Lambda","Errors","FunctionName","${V2}",{"id":"e2","stat":"Sum","visible":false}],["AWS/Lambda","Invocations","FunctionName","${V2}",{"id":"i2","stat":"Sum","visible":false}]]}},
+           {"type":"metric","x":0,"y":9,"width":12,"height":6,"properties":{"title":"p95 latency (ms)","region":"${AWS::Region}","stat":"p95","period":60,"view":"timeSeries",
+            "annotations":{"horizontal":[{"label":"5 s limit","value":5000}]},
+            "metrics":[["AWS/Lambda","Duration","FunctionName","${V1}",{"label":"v1"}],["AWS/Lambda","Duration","FunctionName","${V2}",{"label":"v2"}]]}},
+           {"type":"metric","x":12,"y":9,"width":12,"height":6,"properties":{"title":"Gateway requests and 5xx (whole stage)","region":"${AWS::Region}","stat":"Sum","period":60,"view":"timeSeries",
+            "metrics":[["AWS/ApiGateway","Count","ApiName","transit-reliability-api","Stage","${StageName}"],["AWS/ApiGateway","5XXError","ApiName","transit-reliability-api","Stage","${StageName}"]]}},
+           {"type":"alarm","x":0,"y":15,"width":24,"height":3,"properties":{"title":"Canary alarms","alarms":["${ErrArn}","${LatArn}"]}}
+          ]}
+        - V1: !Ref V1FunctionName
+          V2: !Ref V2FunctionName
+          ErrArn: !GetAtt V2ErrorRateAlarm.Arn
+          LatArn: !GetAtt V2LatencyAlarm.Arn
+Outputs:
+  ApiId:
+    Value: !Ref Api
+  StageName:
+    Value: !Ref Stage
+  InvokeUrl:
+    Value: !Sub 'https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}/${StageName}'
+  DashboardUrl:
+    Value: !Sub 'https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards:name=transit-canary'

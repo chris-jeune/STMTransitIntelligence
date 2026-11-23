@@ -272,6 +272,22 @@ Resources:
         ServerSideEncryptionConfiguration:
         - ServerSideEncryptionByDefault:
             SSEAlgorithm: AES256
+      # Tiered retention (CLAUDE.md "S3 layout"): raw batches only need to outlive the hourly curate, curated
+      # data the 56-day baseline window plus a week; static GTFS versions are kept forever.
+      LifecycleConfiguration:
+        Rules:
+        - Id: raw-2-days
+          Status: Enabled
+          Prefix: raw/
+          ExpirationInDays: 2
+        - Id: curated-63-days
+          Status: Enabled
+          Prefix: curated/
+          ExpirationInDays: 63
+        - Id: abort-incomplete-uploads
+          Status: Enabled
+          AbortIncompleteMultipartUpload:
+            DaysAfterInitiation: 1
       Tags:
       - Key: Project
         Value: STMTransitIntelligence
