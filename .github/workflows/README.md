@@ -7,7 +7,7 @@ GitHub Actions CI/CD (extra feature: Docker + CI/CD).
 - `cfn-lint.yml` — lints the CloudFormation templates.
 - `deploy-images.yml` — CD for the pipeline: on main, pushes changed poller / Spark images to ECR and updates
   the EC2 server over SSM (skipped while it is stopped).
-- `v2-eval.yml` — on PRs touching v2: runs the PR's agent with the real Qwen model (from the deployed image) in
+- `v2-eval.yml` — on PRs touching v2: builds the PR's v2 image (model taken from the deployed one) and runs it in
   a Lambda-sized container on mock data, reports the tools chosen and time per request, fails above 25 s.
 - `deploy-api.yml` — CD for the API: on main, runs the API tests, builds v1 (Lambda zip of its own
   dependencies, Linux wheels) and v2 (image; model from S3, else extracted from the deployed image), deploys `transit-lambdas` then `transit-api`

@@ -121,14 +121,27 @@ jobs:
         with:
           context: .
           file: services/api_v2_agent/Dockerfile
-          push: true
+          load: true  # tested below before anything is pushed
+          push: false
           provenance: false
           tags: ${{ steps.ecr.outputs.registry }}/transit-api-v2:${{ github.sha }}
           cache-from: type=gha,scope=api-v2
           cache-to: type=gha,mode=max,scope=api-v2
+      - name: Test the new image with the real model (Lambda-sized) before pushing
+        if: steps.model.outputs.found == 'true'
+        run: |
+          docker run --rm --cpus 1.7 --memory 3008m -e MOCK_MODE=true -e AGENT_MOCK=false \
+            -v "$PWD/scripts/v2_eval.py:/tmp/v2_eval.py:ro" \
+            --entrypoint python "${{ steps.ecr.outputs.registry }}/transit-api-v2:${{ github.sha }}" /tmp/v2_eval.py
       - id: push
         if: steps.model.outputs.found == 'true'
-        run: echo "tag=${{ github.sha }}" >> "$GITHUB_OUTPUT"
+        run: |
+          docker push -q "${{ steps.ecr.outputs.registry }}/transit-api-v2:${{ github.sha }}"
+          # also as latest: the model isn't in git, so the newest tested image is where CD and the eval take it
+          # from (ECR keeps only 3 images; an old untouched latest would eventually expire)
+          docker tag "${{ steps.ecr.outputs.registry }}/transit-api-v2:${{ github.sha }}" "${{ steps.ecr.outputs.registry }}/transit-api-v2:latest"
+          docker push -q "${{ steps.ecr.outputs.registry }}/transit-api-v2:latest"
+          echo "tag=${{ github.sha }}" >> "$GITHUB_OUTPUT"
 
   deploy:
     needs: [build-v1, build-v2]
