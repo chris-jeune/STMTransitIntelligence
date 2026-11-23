@@ -44,6 +44,24 @@ services:
     volumes:
       - /opt/stm:/opt/stm
 
+  # runs static loader daily, curate hourly and aggregate weekly, one at a time (spark/batch/batch_schedule.py)
+  batch-schedule:
+    image: stm-spark:local
+    restart: unless-stopped
+    command:
+      - python
+      - spark/batch/batch_schedule.py
+      - --bucket
+      - stm-transit-008638004445
+      - --state
+      - /opt/stm/schedule_state.json
+    environment:
+      AWS_DEFAULT_REGION: us-east-2
+      AWS_EC2_METADATA_DISABLED: "false"
+    volumes:
+      - /opt/stm:/opt/stm
+
+  # one-off runs: docker compose --profile jobs run spark-batch
   spark-batch:
     image: stm-spark:local
     profiles: ["jobs"]
