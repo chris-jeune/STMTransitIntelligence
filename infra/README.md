@@ -17,8 +17,12 @@ CloudFormation stacks (`aws/cloudformation/`), deployed in this order:
 - `transit-lambdas.yaml` — v1 (`transit-api-v1`, zip) and v2 (`transit-api-v2`, image), each with its own role
   and 14-day log group, tagged `version=v1/v2`. Deployed by `deploy-api.yml`; `FaultInject` (or
   `scripts/canary.py fault on|off`) makes v2 fail for the rollback demo.
-- `transit-api.yaml` — the strangler facade: one REST API stage (only `GET /routes/{route_id}/reliability` → Lambda, so `/_whoami` stays private) whose stage variable
+- `transit-api.yaml` — the strangler facade: one REST API stage (only `GET /routes/{route_id}/reliability` → Lambda, so `/_whoami` stays private;
+  it requires an `x-api-key` header, limited by the `transit-api` usage plan to 10 requests/s and 20,000 a day,
+  and answers CORS preflights itself) whose stage variable
   `lambdaName` picks v1; the stage canary overrides it to v2 for `PercentTraffic` of requests. Also the
   `transit-canary` dashboard (requests, error %, p95, gateway 5xx, alarms) and two alarms on v2 (errors > 2%,
   p95 > 5 s over 5 min; optional email). Deploy after both Lambdas exist; shift traffic with
-  `scripts/canary.py`, not by redeploying.
+  `scripts/canary.py`, not by redeploying. The key's value never goes in the repo; read it with
+  `aws apigateway get-api-key --api-key <ApiKeyId output> --include-value`. Changing a method needs a new
+  `AWS::ApiGateway::Deployment` logical id, or the stage keeps serving the old one.

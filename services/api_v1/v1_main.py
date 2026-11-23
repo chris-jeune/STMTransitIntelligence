@@ -20,9 +20,11 @@ _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if os.path.isdir(os.path.join(_ROOT, "libs")) and _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Path
 from mangum import Mangum
 
+from contracts import publish
+from contracts.publish import ROUTE_ID_PATTERN
 from contracts.schemas import (
     ReliabilityResponse,
     AlertSummary,
@@ -50,6 +52,7 @@ app = FastAPI(
     ),
 )
 request_log.install(app, "v1")  # one RequestLog item per request (latency, status)
+publish.install(app)  # public URL + API-key scheme in the spec, CORS (same for v1 and v2)
 
 
 @app.get(
@@ -61,7 +64,7 @@ request_log.install(app, "v1")  # one RequestLog item per request (latency, stat
     },
     summary="Get reliability metrics for a route",
 )
-def get_reliability(route_id: str) -> ReliabilityResponse:
+def get_reliability(route_id: str = Path(pattern=ROUTE_ID_PATTERN)) -> ReliabilityResponse:
     # 1. Metrics — the only call that can 404.
     metrics = route_reliability(route_id)
     if "error" in metrics:

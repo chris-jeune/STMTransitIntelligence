@@ -38,12 +38,13 @@ SHARED_SCHEMAS = ("ReliabilityResponse", "AlertSummary", "AnomalySummary")
 
 
 def build_spec(app) -> dict:
-    return get_openapi(
+    from contracts.publish import extend  # the server URL and API-key scheme the apps also serve
+    return extend(get_openapi(
         title=app.title,
         version=app.version,
         description=app.description,
         routes=app.routes,
-    )
+    ))
 
 
 def _fail(msg: str) -> None:

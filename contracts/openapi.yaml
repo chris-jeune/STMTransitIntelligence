@@ -15,6 +15,7 @@ paths:
         required: true
         schema:
           type: string
+          pattern: ^[A-Za-z0-9]{1,6}$
           title: Route Id
       responses:
         '200':
@@ -256,3 +257,13 @@ components:
       - msg
       - type
       title: ValidationError
+  securitySchemes:
+    apiKey:
+      type: apiKey
+      in: header
+      name: x-api-key
+servers:
+- url: https://ltrmgs83c4.execute-api.us-east-2.amazonaws.com/prod
+  description: 'API Gateway: canary facade in front of v1 and v2'
+security:
+- apiKey: []
