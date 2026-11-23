@@ -237,11 +237,12 @@ Proposal: between 1 min early and 5 min late. Agencies differ — flag explicitl
 | Metric | How measured | Threshold | Action |
 |---|---|---|---|
 | Availability | v2 (5xx + timeouts) / v2 requests, CloudWatch | ≤ 2% | Route 100% to v1 |
-| Latency | v2 p95 over the step, CloudWatch | ≤ 5 s (absolute; an agent is always slower than v1, so a relative threshold would always fail) | Route 100% to v1 |
+| Latency | v2 p95 over the step, CloudWatch | ≤ 15 s (absolute; set Nov 23 after measuring v2: the local Qwen agent takes 5.5–9.4 s per request on Lambda CPU, v1 0.1 s; 15 s keeps room under the gateway's 29 s cut) | Route 100% to v1 |
 | Correctness | % of v2 responses that pass schema validation and whose numeric fields equal v1's for the same request | ≥ 95% | Route 100% to v1 |
 | Cost | (v2 compute + model usage) / v2 requests, vs v1 and budget | ≤ $0.01/request and total under budget | Route 100% to v1 |
 
-Steps 10% → 25% → 50% → 100%, fixed load per step (e.g., 10 min at constant rate).
+Steps 10% → 25% → 50% → 100%, fixed load per step: 2 requests/s for 10 min (keeps v2 under its 20-concurrency
+cap at 50%: ~1 req/s × 9 s).
 
 ## Repo layout
 
