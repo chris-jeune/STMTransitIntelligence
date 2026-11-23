@@ -1,5 +1,5 @@
 # ── Stage 1: build llama-cpp-python with OpenBLAS ─────────────────────
-FROM public.ecr.aws/lambda/python:3.12 AS builder
+FROM public.ecr.aws/lambda/python:3.15 AS builder
 
 RUN dnf install -y \
         cmake \
@@ -14,7 +14,7 @@ RUN pip install --no-cache-dir llama-cpp-python>=0.3.0
 
 
 # ── Stage 2: runtime image ────────────────────────────────────────────
-FROM public.ecr.aws/lambda/python:3.12
+FROM public.ecr.aws/lambda/python:3.15
 
 RUN dnf install -y \
         openblas-devel \
