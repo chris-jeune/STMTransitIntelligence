@@ -2,6 +2,8 @@
 
 Diagnostics for the STM feeds, and the canary controller. Not part of the deployed service.
 
+- `v2_eval.py` — runs the v2 agent with the real model on three mock routes and prints the tools it chose,
+  tokens and seconds per request; exits 1 above 25 s. Used by `.github/workflows/v2-eval.yml`.
 - `canary.py` — shifts the API Gateway stage canary (`set`, `rollback`, `status`), measures v2 against the
   criteria table over a window (`evaluate`: Lambda errors and p95 from CloudWatch, correctness by invoking v1
   and v2 with the same request and comparing every field but `explanation`, cost from duration × memory plus

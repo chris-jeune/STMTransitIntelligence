@@ -21,34 +21,36 @@ it has not opened that file, and no STM API calls are made from Claude Code sess
 
 The v2 agent must use a model to decide how to handle each request (which analytical tools to call).
 
-**Current implementation (Nov 23, 2026), not final.** It does **not** meet requirement 4 yet: the three tools
-are called in a fixed order and the model only writes the `explanation`, because Qwen3-0.6B does not emit
-tool calls reliably through llama-cpp-python. The provider for real tool calling is still to be chosen (below).
+**Current implementation (Nov 23, 2026).** The model decides how to handle each request: every step it answers
+with one JSON action, `{"action": "<tool>"}` or `{"action": "finish", "explanation": "..."}`, and llama-cpp
+constrains the answer with a JSON schema (grammar-constrained decoding), because Qwen3-0.6B does not emit
+OpenAI-format tool calls reliably. It chooses which tools, in which order, and when to stop; `finish` is only
+offered after `route_reliability`, whose numbers the response needs. Lists the model didn't ask for are still
+filled from the tools so v1 and v2 answers stay identical.
 
 | Setting | Current value |
 |---|---|
 | Provider / endpoint | Local inference inside the v2 Lambda container (`llama-cpp-python`, OpenBLAS); no external API |
 | Model ID (exact, with version) | Qwen3-0.6B, GGUF `Qwen3-0.6B-Q4_K_M.gguf`, `chat_format="qwen"`, context 2,048 tokens |
 | Where the model file lives | Not in git; CD fetches it from `s3://<data bucket>/models/Qwen3-0.6B-Q4_K_M.gguf` |
-| Fallback | A factual template explanation when the output is empty, unfinished or has `<think>` text (`agent._fallback_explanation`) |
+| Fallback | A factual template explanation when the model gives no usable explanation (`agent._fallback_explanation`); `route_reliability` is called if the model never asked for it |
 | Temperature | 0.1 |
 | Max output tokens | 256 |
-| Max tool-calling steps per request | `AGENT_MAX_STEPS=4` (set, unused until tool calling) |
+| Max tool-calling steps per request | `AGENT_MAX_STEPS=4`; 160 output tokens per step |
 | Request timeout | Lambda timeout 29 s (API Gateway's limit); 3,008 MB memory |
-| System prompt | `SYSTEM_PROMPT` in `services/api_v2_agent/agent.py` (plus `/no_think` in the user prompt) |
-| Tool definitions | None yet: `route_reliability`, `anomalies`, `alerts` from `libs/transit_core/tools.py` are called directly |
+| System prompt | `AGENT_PROMPT` in `services/api_v2_agent/agent.py` (plus `/no_think` in the user prompt) |
+| Tool definitions | `TOOLS` in `agent.py`: `route_reliability`, `anomalies`, `alerts` (from `libs/transit_core/tools.py`), each with a description |
 | API key | None needed (local model) |
 | Per-request usage recorded | LLM calls, input / output tokens, cost ($0: local) in DynamoDB `RequestLog` and CloudWatch logs |
 
-**Candidates for tool calling:**
+**Hosted alternatives considered (not used):**
 
 | Option | Vendor | Cost model | Limits / notes |
 |---|---|---|---|
 | Amazon Bedrock | AWS | Pay per input/output token; no always-free allowance; payable from AWS credits | Same cloud as the rest of the system; IAM authentication, no extra key |
 | OpenRouter, free models (`:free`) | OpenRouter | $0 per token | 20 requests/min; 50 requests/day without credits, 1,000/day after a one-time $10 purchase; free model list changes over time; model must support tool calling |
 
-When the provider is chosen, update the table above (provider, exact model ID, fallback models, where its key
-is stored: AWS SSM Parameter Store, never the repo).
+The team chose to keep the local Qwen model and let it choose the tools (Nov 23, 2026).
 
 Version the system prompt and tool definitions in git, like code. A prompt change can change v2's
 behaviour as much as a code change.

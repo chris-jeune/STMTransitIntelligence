@@ -1,0 +1,35 @@
+name: v2 agent eval
+# Runs the pull request's v2 agent with the real Qwen3-0.6B model, in a container sized like the Lambda
+# (1.7 vCPU, 3 GB), on mock data: shows which tools the model chose, its tokens and time per request, and fails
+# above 25 s (API Gateway cuts at 29 s). The model and llama-cpp come from the deployed v2 image.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'services/api_v2_agent/**'
+      - 'scripts/v2_eval.py'
+      - '.github/workflows/v2-eval.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-2
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - name: Run the agent with the real model
+        run: |
+          IMG=${{ steps.ecr.outputs.registry }}/transit-api-v2:latest
+          docker pull -q "$IMG"
+          docker run --rm --cpus 1.7 --memory 3008m -e MOCK_MODE=true -e AGENT_MOCK=false \
+            -v "$PWD/services/api_v2_agent/agent.py:/var/task/api_v2_agent/agent.py:ro" \
+            -v "$PWD/scripts/v2_eval.py:/tmp/v2_eval.py:ro" \
+            --entrypoint python "$IMG" /tmp/v2_eval.py

@@ -7,8 +7,10 @@ GitHub Actions CI/CD (extra feature: Docker + CI/CD).
 - `cfn-lint.yml` — lints the CloudFormation templates.
 - `deploy-images.yml` — CD for the pipeline: on main, pushes changed poller / Spark images to ECR and updates
   the EC2 server over SSM (skipped while it is stopped).
+- `v2-eval.yml` — on PRs touching v2: runs the PR's agent with the real Qwen model (from the deployed image) in
+  a Lambda-sized container on mock data, reports the tools chosen and time per request, fails above 25 s.
 - `deploy-api.yml` — CD for the API: on main, runs the API tests, builds v1 (Lambda zip of its own
-  dependencies, Linux wheels) and v2 (image; model from S3), deploys `transit-lambdas` then `transit-api`
+  dependencies, Linux wheels) and v2 (image; model from S3, else extracted from the deployed image), deploys `transit-lambdas` then `transit-api`
   through the `transit-cfn-deploy` role, and smoke-tests both functions. It never moves canary traffic.
 
 AWS access: the repository secrets `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` belong to the IAM user

@@ -1,10 +1,14 @@
 
 """
-v2 — the LLM agent loop (local llama-cpp-python backend).
+v2 — the LLM agent loop (local llama-cpp-python backend, Qwen3-0.6B).
 
-Qwen3-0.6B does not reliably emit OpenAI-format tool calls through
-llama-cpp-python, so we skip tool calling and call tools directly.
-The LLM writes only the explanation.
+The model decides how to handle each request: at every step it picks the
+next tool to call, or finishes with an explanation. Qwen3-0.6B does not emit
+OpenAI-format tool calls reliably, so each step is a JSON action whose shape
+llama-cpp enforces with a JSON schema (grammar-constrained decoding): the
+model can only answer {"action": <one of the remaining tools>} or, once
+route_reliability has run, {"action": "finish", "explanation": "..."}.
+The model chooses which tools, in which order, and when to stop.
 
 Contract guarantees:
   * Numbers come from tool_results, never from LLM text.
@@ -17,7 +21,7 @@ import json
 import logging
 import os
 import re
-from typing import Any
+from typing import Any, Callable
 
 from libs.transit_core import route_reliability, anomalies, alerts
 
@@ -36,23 +40,25 @@ AGENT_MOCK = os.getenv(
 
 N_CTX = int(os.getenv("MODEL_N_CTX", "2048"))
 N_THREADS = int(os.getenv("MODEL_N_THREADS", "4"))
+AGENT_MAX_STEPS = int(os.getenv("AGENT_MAX_STEPS", "4"))
 
 
-# ─── System prompt ────────────────────────────────────────────────
+# ─── Tools the model can choose from ──────────────────────────────
 
-SYSTEM_PROMPT = (
-    "You are a transit reliability assistant. "
-    "Write a concise, commuter-friendly explanation based only "
-    "on the provided transit data.\n\n"
-    "Rules:\n"
-    "- Do not state specific numbers; describe metrics qualitatively.\n"
-    "- Keep the explanation to 2-3 sentences.\n"
-    "- Do not invent information.\n"
-    "- A stable trend does not mean there are no disruptions.\n"
-    "- If active alerts exist, acknowledge possible disruptions.\n"
-    "- Do not claim cancellations are zero unless the data says so.\n"
-    "- Never include internal reasoning or <think> tags.\n"
-)
+TOOLS: dict[str, tuple[str, Callable[[str], dict[str, Any]]]] = {
+    "route_reliability": (
+        "on-time performance, reliability score, cancellation rate and trend over the last 7 days",
+        route_reliability,
+    ),
+    "anomalies": (
+        "unusual delays detected at the route's stops in the last 24 hours",
+        anomalies,
+    ),
+    "alerts": (
+        "active STM service alerts (detours, construction, disruptions) on the route",
+        alerts,
+    ),
+}
 
 
 # ─── Lazy-loaded model singleton ──────────────────────────────────
@@ -72,6 +78,7 @@ def _get_llm():
             n_ctx=N_CTX,
             n_threads=N_THREADS,
             chat_format="qwen",
+            use_mmap=False,  # one sequential read: Lambda loads image files lazily, random mmap reads stall
             verbose=False,
         )
 
@@ -181,118 +188,155 @@ def _run_mock(route_id: str) -> dict[str, Any]:
 
 # ─── Real agent ────────────────────────────────────────────────────
 
+AGENT_PROMPT = (
+    "You are a transit reliability agent for Montreal STM buses. To answer a rider, "
+    "call tools one at a time, then finish with a short explanation.\n"
+    "Reply with JSON only: {\"action\": \"<tool name>\"} to call a tool, or "
+    "{\"action\": \"finish\", \"explanation\": \"...\"} once you know enough.\n"
+    "Tools:\n"
+    + "".join(f"- {name}: {desc}\n" for name, (desc, _) in TOOLS.items())
+    + "Explanation rules: 2-3 sentences for a commuter; no specific numbers; only what the "
+    "tool results say; mention possible disruptions when there are active alerts or anomalies."
+)
+
+
+def _band(value: float, high: float, low: float, words: tuple[str, str, str]) -> str:
+    return words[0] if value >= high else words[1] if value >= low else words[2]
+
+
+def _summarize(name: str, result: dict[str, Any]) -> str:
+    """A tool result in words for the model's next step: short prompts keep each step fast, and with no
+    numbers to repeat, the explanation stays qualitative (the response's numbers come from the tools)."""
+    if "error" in result:
+        return result["error"]
+    if name == "route_reliability":
+        on_time = _band(result["on_time_pct_7d"], 90, 75, ("high", "moderate", "low"))
+        cancels = _band(result["cancel_rate_7d"], 0.05, 0.01, ("frequent", "occasional", "rare"))
+        return f"trend {result['trend']}, on-time performance {on_time}, cancellations {cancels}"
+    if name == "alerts":
+        items = result.get("alerts", [])
+        causes = sorted({str(a.get("cause") or "unspecified").lower() for a in items})
+        return f"active alerts: {'yes (' + ', '.join(causes) + ')' if items else 'none'}"
+    items = result.get("anomalies", [])
+    return f"unusual delays in the last day: {'yes' if items else 'none'}"
+
+
+def _step_schema(allowed: list[str]) -> dict[str, Any]:
+    """The JSON the model may answer with: a remaining tool, or (when allowed) finish WITH an explanation.
+    Left optional, the 0.6B model finished with a bare {"action": "finish"} and no explanation."""
+    options: list[dict[str, Any]] = []
+    tools = [a for a in allowed if a != "finish"]
+    if tools:
+        options.append({"type": "object", "properties": {"action": {"type": "string", "enum": tools}},
+                        "required": ["action"]})
+    if "finish" in allowed:
+        options.append({"type": "object",
+                        "properties": {"action": {"const": "finish"},
+                                       "explanation": {"type": "string"}},  # length via max_tokens: llama-cpp
+                                                                             # can't load minLength/maxLength grammars
+                        "required": ["action", "explanation"]})
+    return options[0] if len(options) == 1 else {"anyOf": options}
+
+
+def _decide(llm, messages: list[dict[str, str]], allowed: list[str]) -> tuple[dict[str, Any], int, int]:
+    """One step: the model returns a JSON action restricted to `allowed` (grammar-constrained)."""
+    schema = _step_schema(allowed)
+    resp = llm.create_chat_completion(
+        messages=messages,
+        response_format={"type": "json_object", "schema": schema},
+        max_tokens=160,
+        temperature=0.1,
+    )
+    usage = resp.get("usage", {})
+    text = resp["choices"][0]["message"].get("content") or ""
+    try:
+        decision = json.loads(text)
+    except json.JSONDecodeError:
+        decision = {}
+    return (decision if isinstance(decision, dict) else {},
+            usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
+
+
 def _run_real(route_id: str) -> dict[str, Any]:
 
     llm = _get_llm()
+    messages = [
+        {"role": "system", "content": AGENT_PROMPT},
+        {"role": "user", "content": f"How reliable is STM bus route {route_id} right now? /no_think"},
+    ]
+    called: dict[str, dict[str, Any]] = {}
+    chosen: list[str] = []
+    raw_explanation = ""
+    llm_calls = tokens_in = tokens_out = 0
 
-    # Tools are called directly, not through the LLM.
-    tool_results: dict[str, dict[str, Any]] = {
-        "route_reliability": route_reliability(route_id),
-        "anomalies": anomalies(route_id),
-        "alerts": alerts(route_id),
-    }
+    # ─── The model picks the next tool, or finishes ───────────────
+    for _ in range(AGENT_MAX_STEPS):
+        allowed = [name for name in TOOLS if name not in called]
+        if "route_reliability" in called:
+            allowed.append("finish")  # the response's numbers come from it
+        decision, t_in, t_out = _decide(llm, messages, allowed)
+        llm_calls, tokens_in, tokens_out = llm_calls + 1, tokens_in + t_in, tokens_out + t_out
+
+        action = decision.get("action")
+        if action not in allowed:
+            break
+        if action == "finish":
+            raw_explanation = str(decision.get("explanation") or "").strip()
+            if raw_explanation and raw_explanation[-1] not in ".!?":
+                raw_explanation += "."  # complete JSON string, just no final period
+            break
+
+        result = TOOLS[action][1](route_id)
+        called[action] = result
+        chosen.append(action)
+        messages.append({"role": "assistant", "content": json.dumps({"action": action})})
+        messages.append({"role": "user", "content": f"{action} result: {_summarize(action, result)}"})
+        if action == "route_reliability" and "error" in result:
+            break  # unknown route: nothing left to decide
+
+    # ─── Guarantees the contract needs, whatever the model chose ──
+    if "route_reliability" not in called:
+        called["route_reliability"] = route_reliability(route_id)
+    tool_results = dict(called)
+    for name in ("anomalies", "alerts"):  # the response lists them even if the model didn't ask
+        if name not in tool_results:
+            tool_results[name] = TOOLS[name][1](route_id)
 
     metrics = tool_results["route_reliability"]
-
     if "error" in metrics:
-        return {
-            "explanation": f"No data available for route {route_id}.",
-            "tool_results": tool_results,
-            "llm_calls": 0,
-            "tokens_in": 0,
-            "tokens_out": 0,
-            "cost_usd": 0.0,
-            "mocked": False,
-        }
-
-    # Cancellation rate is stored as a fraction.
-    # Multiply by 100 to convert it into a percentage.
-    cancellation_pct = metrics["cancel_rate_7d"] * 100
-
-    active_alerts = len(
-        tool_results["alerts"].get("alerts", [])
-    )
-
-    recent_anomalies = len(
-        tool_results["anomalies"].get("anomalies", [])
-    )
-
-    user_prompt = (
-        f"Route {route_id} reliability data:\n"
-        f"- Trend: {metrics['trend']}\n"
-        f"- On-time performance: "
-        f"{metrics['on_time_pct_7d']:.1f}%\n"
-        f"- Cancellation rate: {cancellation_pct:.1f}%\n"
-        f"- Active alerts: {active_alerts}\n"
-        f"- Recent anomalies: {recent_anomalies}\n\n"
-        "Write a 2-3 sentence explanation for a commuter. "
-        "Do not state numbers. "
-        "Acknowledge active alerts when present. "
-        "Do not claim there are no cancellations or disruptions "
-        "unless supported by the data.\n\n"
-        "/no_think"
-    )
-
-    # ─── Generate explanation ─────────────────────────────────────
-
-    resp = llm.create_chat_completion(
-        messages=[
-            {
-                "role": "system",
-                "content": SYSTEM_PROMPT,
-            },
-            {
-                "role": "user",
-                "content": user_prompt,
-            },
-        ],
-        max_tokens=256,
-        temperature=0.1,
-    )
-
-    # ─── Extract telemetry ────────────────────────────────────────
-
-    usage = resp.get("usage", {})
-
-    tokens_in = usage.get("prompt_tokens", 0)
-    tokens_out = usage.get("completion_tokens", 0)
-
-    # ─── Clean model response ─────────────────────────────────────
-
-    raw_explanation = (
-        resp["choices"][0]["message"].get("content") or ""
-    )
-
-    explanation = _clean_explanation(
-        raw_explanation,
-        route_id,
-        metrics,
-        tool_results,
-    )
+        explanation = f"No data available for route {route_id}."
+    else:
+        explanation = _clean_explanation(raw_explanation, route_id, metrics, tool_results)
 
     # ─── CloudWatch logging ───────────────────────────────────────
-
     _log.info(json.dumps({
         "event": "llm_agent_complete",
         "route_id": route_id,
-        "llm_calls": 1,
+        "tools_chosen": chosen,
+        "finished_by_model": bool(raw_explanation),
+        "llm_calls": llm_calls,
         "tokens_in": tokens_in,
         "tokens_out": tokens_out,
         "cost_usd": 0.0,
         "model": "qwen3-0.6b-q4_k_m",
     }))
 
-    # ─── Return agent output ──────────────────────────────────────
-
     return {
         "explanation": explanation,
         "tool_results": tool_results,
-        "llm_calls": 1,
+        "tools_chosen": chosen,
+        "llm_calls": llm_calls,
         "tokens_in": tokens_in,
         "tokens_out": tokens_out,
         "cost_usd": 0.0,
         "mocked": False,
     }
+
+
+# ─── Load the model during Lambda init ────────────────────────────
+
+if not AGENT_MOCK and os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+    _get_llm()
 
 
 # ─── Public entry point ───────────────────────────────────────────
