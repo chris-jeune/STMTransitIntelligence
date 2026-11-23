@@ -73,3 +73,25 @@ def test_run_due_saves_progress_and_holds_back_a_failed_job(tmp_path):
     bs.run_due(now + bs.RETRY_S, state, path, ok, failed, bucket="lake")
     assert ran[2:] == ["2026-11-25T12", "2026-11-25T13"] and failed == {}
     assert bs.load_state(path)["curated_through"] == ts("2026-11-25 13:00")
+
+
+def test_job_scripts_exist_and_take_these_arguments():
+    import subprocess
+    import sys
+    from pathlib import Path
+    jobs = bs.due_jobs(ts("2026-11-30 07:10"), {}, bucket="lake")
+    assert [j.name for j in jobs] == ["static", "curate", "aggregate"]
+    for job in jobs:
+        assert Path(job.argv[0]).is_file(), job.argv[0]
+    # the argparse of each job accepts what the scheduler passes (static_loader has no Spark to start)
+    out = subprocess.run([sys.executable, jobs[0].argv[0], "--help"], capture_output=True, text=True)
+    assert out.returncode == 0 and "--bucket" in out.stdout
+
+
+def test_a_timeout_counts_as_a_failure(monkeypatch):
+    import subprocess
+
+    def slow(*a, **k):
+        raise subprocess.TimeoutExpired(cmd="x", timeout=1)
+    monkeypatch.setattr(bs.subprocess, "run", slow)
+    assert bs.run_process(bs.Job("curate", ["x"], {})) == -1
