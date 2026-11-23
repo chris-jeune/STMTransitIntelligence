@@ -1,17 +1,9 @@
-import os
-import sys
-from pathlib import Path
+import boto3
+import pytest
+from fastapi.testclient import TestClient
+from moto import mock_aws
 
-os.environ.setdefault("MOCK_MODE", "true")
-os.environ["AGENT_MOCK"] = "true"  # v2 without the local model
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
-import boto3  # noqa: E402
-import pytest  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
-from moto import mock_aws  # noqa: E402
-
-from libs.transit_core import request_log  # noqa: E402
+from libs.transit_core import request_log
 
 
 @pytest.fixture
