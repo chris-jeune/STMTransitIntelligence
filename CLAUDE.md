@@ -86,14 +86,15 @@ Rejected / changed:
   for 12 months. EC2 and Bedrock: paid from credits. Public IPv4: ~$0.005/h. **Stop the EC2 instance when idle.**
 - Day one: AWS Budget with alerts (e.g., 50/80/100%), activate cost allocation tags (`component`, `version`)
   in Billing (they only appear in Cost Explorer after activation), IAM user with MFA (don't use root).
-- **Our project (checked Oct 22, 2026, account 008638004445):** new AWS experience, Free plan, $120 credits,
-  plan expires Apr 18, 2027 (after D4). EC2, Lambda, API Gateway, DynamoDB, S3, SSM, CloudWatch, Budgets and
+- **Our project (since Nov 2026): account 727843826233** (CLI profile `stm2`), new AWS experience, Free plan,
+  $139.61 credits on Nov 23, plan expires May 16, 2027. The first project (008638004445, Oct 22) was closed when its
+  credits ran out; what follows was checked there. EC2, Lambda, API Gateway, DynamoDB, S3, SSM, CloudWatch, Budgets and
   Bedrock are all in the Free plan service list and answer in us-east-2. Free-plan SCP blocks Spot instances,
   capacity blocks, Glacier/Deep Archive storage classes; EMR and Kinesis need the Paid plan (we use neither).
   EC2 free-tier-eligible types include `m7i-flex.large` (8 GiB, 2 vCPU) → our pipeline box.
   Bedrock: Amazon Nova callable now; Anthropic models authorized but the model agreement is not yet accepted.
-  Existing budget "My Monthly Cost Budget": $10/month, alerts at 85% and 100% actual + 100% forecast
-  (plan said 50/80/100). Billing, spend limits and invoices are in AWS Settings, not the Billing console.
+  Budget (new project, console): "COEN 6313 Project", $15/month, alerts at 50% / 80% actual and 100% forecast to
+  one address; no daily budget, no anomaly detection (`transit-budget.yaml` adds both and emails all three). Billing, spend limits and invoices are in AWS Settings, not the Billing console.
 
 ## Components
 
@@ -116,6 +117,9 @@ Rejected / changed:
    UTC hour: stop observations finalized in that hour, prediction errors, vehicle occupancy; idempotent) and
    `aggregate` **weekly** (curated → Baselines, SegmentDelays, Crowding, PredictionAccuracy, RouteSummary in
    DynamoDB). Spark groups rows and calls `transit_core`, so numbers equal v1/v2 (tests assert parity).
+   `spark/batch/batch_schedule.py` (the `batch-schedule` container) runs the static loader daily (09:00 UTC),
+   `curate` at :05 for every hour not yet curated (up to 47 back) and `aggregate` Mondays 07:00 UTC, one job
+   at a time, progress in `/opt/stm/schedule_state.json`.
 5. **`transit_core`** shared library: GTFS parsing, schemas, S3/DynamoDB access, **metric formulas**.
    v1 calls these directly; v2's agent tools wrap the same functions → identical numbers → canary
    correctness check is meaningful.
@@ -228,7 +232,7 @@ Proposal: between 1 min early and 5 min late. Agencies differ — flag explicitl
 - Static files actually in the zip: agency, calendar, calendar_dates, directions, feed_info, route_patterns,
   routes, shapes, stop_times, stops, translations, trips (no frequencies, no fare files).
 
-## Draft canary criteria table (thresholds are proposals — agree as a team)
+## Canary criteria table (final, agreed Nov 23, 2026)
 
 | Metric | How measured | Threshold | Action |
 |---|---|---|---|
@@ -276,33 +280,41 @@ Every folder has a README describing its contents and owner.
 6. v2 agent (reuse v1 functions as tools).
 7. API Gateway canary + CloudWatch dashboard/alarms + load test + fault injection.
 
-## Status (Oct 22, 2026)
-- Done: STM portal account + key; all three feeds tested; full analysis in `docs/stm-data-analysis.md`;
-  UML in `docs/uml/`; `transit_core` (PR #1); poller, static loader, batch and streaming jobs (branch
-  `feat/pipeline`), run end to end on live STM data locally (100 tests) and the poller against S3.
-- AWS (project 008638004445, us-east-2, Free plan), set up Oct 22:
-  - Budget "My Monthly Cost Budget" $10/month, alerts at 85% / 100% actual and 100% forecast.
-  - S3 `stm-transit-008638004445`: public access blocked, SSE-S3, lifecycle raw/ 2 d, curated/ 63 d (changed Oct 23 from 3 d / 35 d for the 56-day window);
-    GTFS `20261007130000_26N` archived under static/ (zip + Parquet + versions.json).
-  - DynamoDB (on-demand): LiveState, Baselines, SegmentDelays, Crowding, PredictionAccuracy, Anomalies (SK `sk`,
-    recreated), RouteSummary, Alerts; TTL on `ttl` for LiveState, Anomalies, Alerts. RequestLog not created (API side).
-  - IAM `transit-project-ec2-role` (+ instance profile): inline `TransitPipelineAccess` = S3 on the bucket,
-    item-level DynamoDB on the 8 tables (no create/delete), `ssm:GetParameter` on `/transit/stm/*`, logs to
-    `/transit/*`, metrics in namespace `TransitPipeline`.
-  - Tags `Project=TransitReliabilityAPI`, `Component=pipeline`. **Cost allocation tags can't be listed or
-    activated from this project ("linked account")** → v1/v2 cost split may need CloudWatch per-function
-    metrics + RequestLog tokens.
-  - Local access: `AWS_PROFILE=stm` (aws login); boto3 needs `botocore[crt]` for it.
-  - SSM SecureString `/transit/stm/api_key` (aws/ssm key, Standard tier); the poller reads it via
-    `STM_API_KEY_PARAM` (verified Oct 22).
-- **Oct 29 cost incident:** Oct 25–29 the deployed stack used $103.83 of credits ($36.17 left): S3 requests from
-  the streaming job on S3 (~$25/day), v2 SnapStart cache on versions 8–11 ($1.53/day, Jeff to remove), EC2
-  ($2.42/day). EC2 `i-048fe9942efbe04ce` stopped Oct 29; stream moved to local source + checkpoint
-  (`feat/stream-local`). EC2 24/7 alone exceeds the remaining credits before D4 → plan decision needed.
-- Next: (1) poller running continuously (Docker → EC2 with Anuli; laptop → S3 works meanwhile);
-  (2) tell Anuli: Anomalies recreated with SK `sk`, TTL enabled, `TransitPipelineAccess` on her EC2 role;
-  (3) cron on EC2: loader daily, `curate` hourly at :05 (after the hour's last 60-s batch), `aggregate` weekly; streaming job as a
-  long-running container.
+## Status (Nov 23, 2026)
+- **New AWS project 727843826233** (us-east-2, profile `stm2`), deployed by Anuli Nov 17–19 from main (`ffc9e0b`):
+  stacks `transit-shared` (VPC, 9 `transit-` DynamoDB tables, bucket `transit-data-727843826233`), `transit-ecr`
+  (poller, spark, api-v1, api-v2 repos; images `ffc9e0b`, v2 `latest`) and `transit-streaming` (EC2
+  `i-0382a85b19dc575cd`, m7i-flex.large, **stopped** since Nov 19 after ~70 min). DynamoDB holds the export of the
+  old project (Baselines 37,325, SegmentDelays 34,775, Crowding 1,117, PredictionAccuracy 798, RouteSummary 165;
+  LiveState, Anomalies, Alerts, RequestLog empty). S3 holds only static GTFS `20261029135439_26N`: no raw data,
+  so the poller never wrote here (no CloudWatch logs to say why). SSM `/transit/stm/api_key` exists. No Lambdas,
+  no API Gateway, no dashboard or alarms; **the bucket has no lifecycle rules** (fixed in `feat/canary-gateway`).
+  Nothing billed in November so far.
+- Old project 008638004445: closed (credits ran out); only its DynamoDB data was exported.
+- Local `data/` (gitignored): ~4.5 h of raw feeds (Oct 22 03:00–03:20 and 23:00 → Oct 23 02:58 UTC), 5 curated
+  hours, static GTFS `20261007130000_26N`.
+- Merged: `transit_core` (#1), pipeline (#2, #5), contract + v1/v2 (#4), infra (#3, #7: CloudFormation, ECR
+  publishing), stream off S3 (#6), CI fixes + CD of the pipeline images to EC2 over SSM (#8, Nov 23).
+- Open, CI green, waiting for review: #9 `feat/batch-schedule` (scheduler, compose parity tests, docs), #10
+  `feat/canary-gateway` (REST API canary facade, dashboard, alarms, budget stack, S3 lifecycle,
+  `scripts/canary.py`, load test), #11 `feat/api-request-log` (RequestLog writes, v1/v2 unit tests), #12
+  `feat/cd-api` (API CD: `transit-lambdas.yaml`, `deploy-api.yml`; Serverless removed; merge after #10, #11).
+- CD access: the repo secrets are the keys of IAM user `transit-github-deploy` (new project, set Nov 17). Stack
+  `transit-cd` (role `transit-cfn-deploy` + managed policy `transit-github-api-deploy`) deployed Nov 23. IAM's
+  policy simulator reports every action as denied by the project's managed SCP, yet these keys push images
+  fine: the simulator can't evaluate that SCP, so verify with real runs.
+- **Oct 29 cost incident (old project):** Oct 25–29 the stack used $103.83 of credits: S3 requests from the
+  streaming job reading S3 (~$25/day; fixed in #6), v2 SnapStart cache ($1.53/day), EC2 ($2.42/day).
+- Left, pipeline (Christian): start the poller on EC2 as early as possible (history only accumulates in real
+  time) and find why it wrote nothing on Nov 19; deploy `batch-schedule`; report sections.
+- Left, APIs (Jeff): v2 still calls tools in a fixed order (`agent.py`: Qwen3-0.6B can't emit tool calls) →
+  needs a tool-calling model (Bedrock / OpenRouter decision); deploy v1/v2 Lambdas. Contract: `active_alerts` /
+  `recent_anomalies` aren't marked required in OpenAPI (V1_TESTING.md 2.4 expects nine required fields).
+- Left, infra (Anuli): deploy the budget stack, then `transit-api.yaml` once the Lambdas exist; load test.
+- Left, team: finalize the canary thresholds; give the PoD and lecturer access to the private repo (only the
+  three of us are collaborators); confirm the contract is on SwaggerHub; rehearse the demo and record the backup
+  video.
+- D4 (Week 12): 15-min talk + live demo (one canary step, one rollback), IEEE report 5–8 pages, source zip.
 
 ## Open questions / assumptions
 - LLM provider (Bedrock vs OpenRouter) — decide before step 6.

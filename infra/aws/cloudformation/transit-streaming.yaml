@@ -134,6 +134,18 @@ Resources:
                 TABLE_PREFIX: transit-
               volumes:
                 - /opt/stm:/opt/stm
+            # static loader daily, curate hourly, aggregate weekly, one at a time (spark/batch/batch_schedule.py)
+            batch-schedule:
+              image: ${SparkRepositoryUri}:${ImageTag}
+              restart: unless-stopped
+              logging: *logging
+              command: [python, spark/batch/batch_schedule.py, --bucket, '${DataBucketName}', --state, /opt/stm/schedule_state.json]
+              environment:
+                AWS_DEFAULT_REGION: ${AWS::Region}
+                AWS_EC2_METADATA_DISABLED: 'false'
+                TABLE_PREFIX: transit-
+              volumes:
+                - /opt/stm:/opt/stm
             spark-batch:
               image: ${SparkRepositoryUri}:${ImageTag}
               profiles: [jobs]
