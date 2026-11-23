@@ -221,16 +221,25 @@ def _summarize(name: str, result: dict[str, Any]) -> str:
     return f"unusual delays in the last day: {'yes' if items else 'none'}"
 
 
+def _step_schema(allowed: list[str]) -> dict[str, Any]:
+    """The JSON the model may answer with: a remaining tool, or (when allowed) finish WITH an explanation.
+    Left optional, the 0.6B model finished with a bare {"action": "finish"} and no explanation."""
+    options: list[dict[str, Any]] = []
+    tools = [a for a in allowed if a != "finish"]
+    if tools:
+        options.append({"type": "object", "properties": {"action": {"type": "string", "enum": tools}},
+                        "required": ["action"]})
+    if "finish" in allowed:
+        options.append({"type": "object",
+                        "properties": {"action": {"const": "finish"},
+                                       "explanation": {"type": "string", "minLength": 20, "maxLength": 400}},
+                        "required": ["action", "explanation"]})
+    return options[0] if len(options) == 1 else {"anyOf": options}
+
+
 def _decide(llm, messages: list[dict[str, str]], allowed: list[str]) -> tuple[dict[str, Any], int, int]:
     """One step: the model returns a JSON action restricted to `allowed` (grammar-constrained)."""
-    schema = {
-        "type": "object",
-        "properties": {
-            "action": {"type": "string", "enum": allowed},
-            "explanation": {"type": "string"},
-        },
-        "required": ["action"],
-    }
+    schema = _step_schema(allowed)
     resp = llm.create_chat_completion(
         messages=messages,
         response_format={"type": "json_object", "schema": schema},

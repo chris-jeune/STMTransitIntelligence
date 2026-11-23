@@ -34,6 +34,15 @@ def test_fallback_without_alerts():
         "Route 51 has a worsening reliability trend. Check current service information before travelling.")
 
 
+def allowed_actions(schema):
+    options = schema.get("anyOf", [schema])
+    names = []
+    for o in options:
+        action = o["properties"]["action"]
+        names += action.get("enum", [action.get("const")])
+    return names
+
+
 class FakeLLM:
     """Answers each step with the next scripted JSON action and records what the agent offered it."""
 
@@ -41,7 +50,7 @@ class FakeLLM:
         self.actions, self.calls = list(actions), []
 
     def create_chat_completion(self, messages, response_format=None, **kw):
-        allowed = response_format["schema"]["properties"]["action"]["enum"]
+        allowed = allowed_actions(response_format["schema"])
         self.calls.append({"messages": [dict(m) for m in messages], "allowed": allowed})
         text = self.actions.pop(0) if self.actions else '{"action": "finish"}'
         return {"choices": [{"message": {"content": text}}], "usage": {"prompt_tokens": 100, "completion_tokens": 10}}
@@ -195,3 +204,13 @@ def test_an_explanation_without_final_period_is_kept(monkeypatch):
     out, _ = run(monkeypatch, "42", '{"action": "route_reliability"}',
                  '{"action": "finish", "explanation": "Route 42 is mostly on time"}')
     assert out["explanation"] == "Route 42 is mostly on time."
+
+
+def test_finish_requires_an_explanation_in_the_schema():
+    schema = agent._step_schema(["alerts", "finish"])
+    tool, finish = schema["anyOf"]
+    assert tool["properties"]["action"]["enum"] == ["alerts"] and tool["required"] == ["action"]
+    assert finish["required"] == ["action", "explanation"]
+    assert finish["properties"]["explanation"]["minLength"] == 20
+    assert "anyOf" not in agent._step_schema(["route_reliability", "alerts"])  # before route_reliability: tools only
+    assert agent._step_schema(["finish"])["properties"]["action"] == {"const": "finish"}
