@@ -6,27 +6,27 @@ botocore[crt]  # needed by boto3 for aws login (new AWS experience) credentials
 tzdata
 # Spark jobs (need Java 11 or 17). pyspark 3.5.3 crashes on Python 3.13 on Windows, 3.5.9 works;
 # setuptools provides the distutils module pyspark 3.5 still imports.
-pyspark==3.5.9
+pyspark==4.3.0
 pandas
 pyarrow
 setuptools
 -e libs/transit_core
 
 # Web framework
-fastapi==0.115.0
-mangum==0.18.0
-pydantic==2.13.0
+fastapi==0.165.0
+mangum==0.22.0
+pydantic==2.14.4
 
 # AWS SDK (>= 1.40 for aws login credentials)
-boto3>=1.40
+boto3>=1.44.7
 
 # v2 — LLM agent
-openai>=1.50.0
+openai>=3.57.0
 
 # Contract tooling
-pyyaml>=6.0.2
+pyyaml>=6.0.3
 
 # Local dev / testing
-uvicorn[standard]==0.32.0
-httpx==0.27.2
-pytest==8.3.3
+uvicorn[standard]==0.54.0
+httpx==0.28.1
+pytest==9.2.0
