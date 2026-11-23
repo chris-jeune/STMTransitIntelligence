@@ -136,3 +136,19 @@ def test_dependabot_covers_every_pinned_ecosystem():
     assert {u["package-ecosystem"] for u in cfg["updates"]} == {"pip", "docker", "github-actions"}
     docker = next(u for u in cfg["updates"] if u["package-ecosystem"] == "docker")
     assert set(docker["directories"]) == {"/services/poller", "/spark", "/services/api_v2_agent"}
+
+
+def test_ecr_keeps_three_images_per_repository():
+    repos = [r for r in load("transit-ecr.yaml")["Resources"].values() if r["Type"] == "AWS::ECR::Repository"]
+    assert len(repos) == 4
+    for r in repos:
+        rule = json.loads(r["Properties"]["LifecyclePolicy"]["LifecyclePolicyText"])["rules"][0]
+        assert rule["selection"]["countType"] == "imageCountMoreThan" and rule["selection"]["countNumber"] == 3
+
+
+def test_ec2_deploy_prunes_unused_images():
+    import yaml
+    from pathlib import Path
+    wf = yaml.safe_load((Path(__file__).resolve().parents[2] / ".github" / "workflows" / "deploy-images.yml").read_text(encoding="utf-8"))
+    script = " ".join(step.get("run", "") for step in wf["jobs"]["update-server"]["steps"])
+    assert script.index("docker compose up -d") < script.index("docker image prune -af")

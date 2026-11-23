@@ -11,9 +11,8 @@ Resources:
         ScanOnPush: true
       ImageTagMutability: MUTABLE
       LifecyclePolicy:
-        LifecyclePolicyText: '{"rules": [{"rulePriority": 1, "description": "Retain
-          latest 10 images", "selection": {"tagStatus": "any", "countType": "imageCountMoreThan",
-          "countNumber": 10}, "action": {"type": "expire"}}]}'
+        LifecyclePolicyText: '{"rules": [{"rulePriority": 1, "description": "Retain latest 3 images", "selection": {"tagStatus": "any", "countType": "imageCountMoreThan",
+          "countNumber": 3}, "action": {"type": "expire"}}]}'
       Tags:
       - Key: Project
         Value: STMTransitIntelligence
@@ -29,9 +28,8 @@ Resources:
         ScanOnPush: true
       ImageTagMutability: MUTABLE
       LifecyclePolicy:
-        LifecyclePolicyText: '{"rules": [{"rulePriority": 1, "description": "Retain
-          latest 10 images", "selection": {"tagStatus": "any", "countType": "imageCountMoreThan",
-          "countNumber": 10}, "action": {"type": "expire"}}]}'
+        LifecyclePolicyText: '{"rules": [{"rulePriority": 1, "description": "Retain latest 3 images", "selection": {"tagStatus": "any", "countType": "imageCountMoreThan",
+          "countNumber": 3}, "action": {"type": "expire"}}]}'
       Tags:
       - Key: Project
         Value: STMTransitIntelligence
@@ -47,9 +45,8 @@ Resources:
         ScanOnPush: true
       ImageTagMutability: MUTABLE
       LifecyclePolicy:
-        LifecyclePolicyText: '{"rules": [{"rulePriority": 1, "description": "Retain
-          latest 10 images", "selection": {"tagStatus": "any", "countType": "imageCountMoreThan",
-          "countNumber": 10}, "action": {"type": "expire"}}]}'
+        LifecyclePolicyText: '{"rules": [{"rulePriority": 1, "description": "Retain latest 3 images", "selection": {"tagStatus": "any", "countType": "imageCountMoreThan",
+          "countNumber": 3}, "action": {"type": "expire"}}]}'
       Tags:
       - Key: Project
         Value: STMTransitIntelligence
@@ -65,9 +62,8 @@ Resources:
         ScanOnPush: true
       ImageTagMutability: MUTABLE
       LifecyclePolicy:
-        LifecyclePolicyText: '{"rules": [{"rulePriority": 1, "description": "Retain
-          latest 10 images", "selection": {"tagStatus": "any", "countType": "imageCountMoreThan",
-          "countNumber": 10}, "action": {"type": "expire"}}]}'
+        LifecyclePolicyText: '{"rules": [{"rulePriority": 1, "description": "Retain latest 3 images", "selection": {"tagStatus": "any", "countType": "imageCountMoreThan",
+          "countNumber": 3}, "action": {"type": "expire"}}]}'
       Tags:
       - Key: Project
         Value: STMTransitIntelligence
