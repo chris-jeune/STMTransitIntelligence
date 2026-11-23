@@ -108,3 +108,26 @@ def test_committed_contract_matches_the_apps(v1):
     generated = v1.get("/openapi.json").json()
     assert committed["paths"] == generated["paths"]
     assert committed["components"] == generated["components"]
+
+
+# --- publishing: public URL, API key, CORS, route_id format --------------------------------------------
+
+def test_spec_names_the_public_url_and_the_api_key(v1):
+    from contracts import publish
+    spec = v1.get("/openapi.json").json()
+    assert spec["servers"][0]["url"] == publish.SERVER_URL
+    assert spec["components"]["securitySchemes"]["apiKey"] == {"type": "apiKey", "in": "header", "name": "x-api-key"}
+    assert spec["security"] == [{"apiKey": []}]
+
+
+@pytest.mark.parametrize("client", ["v1", "v2"])
+def test_cross_origin_gets_are_allowed(client, request):
+    r = request.getfixturevalue(client).get("/routes/42/reliability", headers={"Origin": "https://app.swaggerhub.com"})
+    assert r.status_code == 200 and r.headers["access-control-allow-origin"] == "*"
+
+
+@pytest.mark.parametrize("client", ["v1", "v2"])
+@pytest.mark.parametrize("bad", ["1234567", "51-E", "a_b"])
+def test_malformed_route_ids_are_rejected_before_any_lookup(client, bad, request):
+    r = request.getfixturevalue(client).get(f"/routes/{bad}/reliability")
+    assert r.status_code == 422

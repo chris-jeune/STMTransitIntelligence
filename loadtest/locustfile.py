@@ -5,7 +5,8 @@
     locust -f loadtest/locustfile.py --headless --users 5 --spawn-rate 5 --run-time 10m \
         --host https://<api-id>.execute-api.us-east-2.amazonaws.com/prod
 
-ROUTES (comma-separated) overrides the routes requested; they are drawn at random, with a fixed seed so two
+API_KEY is required: the gateway answers 403 without the x-api-key header. ROUTES (comma-separated) overrides
+the routes requested; they are drawn at random, with a fixed seed so two
 runs send the same sequence. 404s for routes without data count as successes: the contract defines them.
 """
 
@@ -18,8 +19,14 @@ ROUTES = os.getenv("ROUTES", "18,24,51,55,67,80,105,121,139,141,165,439,467,69,4
 _rng = random.Random(6313)
 
 
+API_KEY = os.environ["API_KEY"]
+
+
 class Commuter(HttpUser):
     wait_time = constant_throughput(1)
+
+    def on_start(self):
+        self.client.headers["x-api-key"] = API_KEY
 
     @task
     def reliability(self):

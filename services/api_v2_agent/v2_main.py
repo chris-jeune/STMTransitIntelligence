@@ -22,9 +22,11 @@ _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if os.path.isdir(os.path.join(_ROOT, "libs")) and _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Path, Request
 from mangum import Mangum
 
+from contracts import publish
+from contracts.publish import ROUTE_ID_PATTERN
 from contracts.schemas import (
     ReliabilityResponse,
     AlertSummary,
@@ -49,6 +51,7 @@ app = FastAPI(
     ),
 )
 request_log.install(app, "v2")  # one RequestLog item per request (latency, status, tokens, cost)
+publish.install(app)  # public URL + API-key scheme in the spec, CORS (same for v1 and v2)
 
 
 @app.get(
@@ -60,7 +63,7 @@ request_log.install(app, "v2")  # one RequestLog item per request (latency, stat
     },
     summary="Get reliability metrics for a route",
 )
-def get_reliability(route_id: str, request: Request) -> ReliabilityResponse:
+def get_reliability(request: Request, route_id: str = Path(pattern=ROUTE_ID_PATTERN)) -> ReliabilityResponse:
     # Fault-injection switch (env var only, so the OpenAPI spec stays
     # byte-identical to v1's). Flip to "true" on the Lambda to demo the
     # canary rollback; every request then 500s until you flip it back.

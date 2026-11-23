@@ -129,6 +129,7 @@ Resources:
       Architectures: [x86_64]
       MemorySize: 3008
       Timeout: 29  # API Gateway's integration limit
+      ReservedConcurrentExecutions: 20  # caps what a flood of v2 calls can cost; the 5 req/s load test needs ~15
       Role: !GetAtt V2Role.Arn
       Code:
         ImageUri: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.${AWS::URLSuffix}/transit-api-v2:${V2ImageTag}'
