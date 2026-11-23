@@ -13,20 +13,20 @@ setuptools
 -e libs/transit_core
 
 # Web framework
-fastapi==0.115.0
+fastapi==0.115.14
 mangum==0.18.0
-pydantic==2.13.0
+pydantic==2.13.5
 
 # AWS SDK (>= 1.40 for aws login credentials)
-boto3>=1.40
+boto3>=1.44.7
 
 # v2 — LLM agent
-openai>=1.50.0
+openai>=1.50.2
 
 # Contract tooling
-pyyaml>=6.0.2
+pyyaml>=6.0.3
 
 # Local dev / testing
-uvicorn[standard]==0.32.0
+uvicorn[standard]==0.32.1
 httpx==0.27.2
-pytest==8.3.3
+pytest==8.3.5
