@@ -99,3 +99,19 @@ def test_v1_runtime_pins_match_the_dev_requirements():
                 if "==" in line}
     runtime, dev = pins("services/api_v1/requirements.txt"), pins("requirements-dev.txt")
     assert runtime and all(dev.get(name) == version for name, version in runtime.items())
+
+
+def test_v2_build_gets_the_model_from_s3_or_the_current_image():
+    steps = WORKFLOW["jobs"]["build-v2"]["steps"]
+    get = next(s for s in steps if s.get("id") == "model")["run"]
+    assert "aws s3 cp" in get and "docker create" in get and "/var/task/model.gguf" in get
+    ecr = next(i for i, s in enumerate(steps) if s.get("id") == "ecr")
+    assert ecr < next(i for i, s in enumerate(steps) if s.get("id") == "model")  # logged in before pulling
+
+
+def test_v2_eval_runs_the_pr_agent_in_a_lambda_sized_container():
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "v2-eval.yml").read_text(encoding="utf-8"))
+    run = " ".join(s.get("run", "") for s in wf["jobs"]["eval"]["steps"])
+    assert "--cpus 1.7" in run and "--memory 3008m" in run and "MOCK_MODE=true" in run
+    assert "services/api_v2_agent/agent.py:/var/task/api_v2_agent/agent.py:ro" in run
+    assert "services/api_v2_agent/**" in wf[True]["pull_request"]["paths"]

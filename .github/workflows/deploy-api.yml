@@ -92,20 +92,28 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
-      - name: Fetch the v2 model (kept in S3, not in git)
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - name: Get the v2 model (not in git; from S3, else from the deployed v2 image)
         id: model
         run: |
+          MODEL=services/api_v2_agent/Qwen3-0.6B-Q4_K_M.gguf
           BUCKET=$(aws cloudformation describe-stacks --stack-name transit-shared \
             --query "Stacks[0].Outputs[?OutputKey=='DataBucketName'].OutputValue" --output text)
-          if aws s3 cp --only-show-errors "s3://$BUCKET/$V2_MODEL_KEY" services/api_v2_agent/Qwen3-0.6B-Q4_K_M.gguf; then
+          if aws s3 cp --only-show-errors "s3://$BUCKET/$V2_MODEL_KEY" "$MODEL" 2>/dev/null; then
+            echo "model from s3://$BUCKET/$V2_MODEL_KEY"
+          elif docker pull -q "${{ steps.ecr.outputs.registry }}/transit-api-v2:latest" >/dev/null \
+               && CID=$(docker create "${{ steps.ecr.outputs.registry }}/transit-api-v2:latest") \
+               && docker cp "$CID:/var/task/model.gguf" "$MODEL" && docker rm "$CID" >/dev/null; then
+            echo "model extracted from transit-api-v2:latest"
+          fi
+          if [ -s "$MODEL" ]; then
+            ls -lh "$MODEL"
             echo "found=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::No model at s3://$BUCKET/$V2_MODEL_KEY: v2 keeps its current image."
+            echo "::warning::No v2 model in S3 or in the current image: v2 keeps its current image."
             echo "found=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: aws-actions/amazon-ecr-login@v2
-        if: steps.model.outputs.found == 'true'
-        id: ecr
       - uses: docker/setup-buildx-action@v3
         if: steps.model.outputs.found == 'true'
       - uses: docker/build-push-action@v6

@@ -9,4 +9,7 @@ status, LLM calls, tokens, cost) through `libs/transit_core/request_log.py`, whi
 for cost per request. Deployed as the Lambda `transit-api-v2` (container image) by `.github/workflows/deploy-api.yml`; the
 model file is not in git: CD fetches it from `s3://<data bucket>/models/Qwen3-0.6B-Q4_K_M.gguf` (until it is
 uploaded there, CD keeps the current image). SnapStart is off: its cache is billed for every version, used or not.
-Still open: the model does not yet choose the tools (`agent.py` calls them in a fixed order).
+The model chooses the tools: each step it answers with a JSON action (`route_reliability`, `anomalies`,
+`alerts` or `finish`) that llama-cpp constrains with a JSON schema, so Qwen3-0.6B can't produce an invalid
+call; `finish` is offered only after `route_reliability`. `.github/workflows/v2-eval.yml` runs each PR's
+agent with the real model in a Lambda-sized container and fails above 25 s per request.

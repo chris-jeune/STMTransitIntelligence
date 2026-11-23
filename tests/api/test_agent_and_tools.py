@@ -35,29 +35,73 @@ def test_fallback_without_alerts():
 
 
 class FakeLLM:
-    def __init__(self, text):
-        self.text, self.calls = text, []
+    """Answers each step with the next scripted JSON action and records what the agent offered it."""
 
-    def create_chat_completion(self, messages, **kw):
-        self.calls.append(messages)
-        return {"choices": [{"message": {"content": self.text}}], "usage": {"prompt_tokens": 210, "completion_tokens": 40}}
+    def __init__(self, *actions):
+        self.actions, self.calls = list(actions), []
+
+    def create_chat_completion(self, messages, response_format=None, **kw):
+        allowed = response_format["schema"]["properties"]["action"]["enum"]
+        self.calls.append({"messages": [dict(m) for m in messages], "allowed": allowed})
+        text = self.actions.pop(0) if self.actions else '{"action": "finish"}'
+        return {"choices": [{"message": {"content": text}}], "usage": {"prompt_tokens": 100, "completion_tokens": 10}}
 
 
-def test_real_agent_counts_tokens_and_keeps_numbers_from_tools(monkeypatch):
-    llm = FakeLLM("Route 42 is reliable this week, with one disruption to watch.")
+def run(monkeypatch, route, *actions):
+    llm = FakeLLM(*actions)
     monkeypatch.setattr(agent, "_get_llm", lambda: llm)
-    out = agent._run_real("42")
-    assert (out["llm_calls"], out["tokens_in"], out["tokens_out"]) == (1, 210, 40)
-    assert out["tool_results"]["route_reliability"]["on_time_pct_7d"] == 91.2
-    prompt = llm.calls[0][1]["content"]
-    assert "Active alerts: 1" in prompt and prompt.rstrip().endswith("/no_think")
+    return agent._run_real(route), llm
 
 
-def test_real_agent_skips_the_model_for_an_unknown_route(monkeypatch):
-    llm = FakeLLM("unused.")
-    monkeypatch.setattr(agent, "_get_llm", lambda: llm)
-    out = agent._run_real("999")
-    assert out["llm_calls"] == 0 and "error" in out["tool_results"]["route_reliability"]
+def test_the_model_chooses_the_tools_and_when_to_stop(monkeypatch):
+    out, llm = run(monkeypatch, "42", '{"action": "route_reliability"}', '{"action": "alerts"}',
+                   '{"action": "finish", "explanation": "Route 42 mostly runs on time, but expect a detour."}')
+    assert out["tools_chosen"] == ["route_reliability", "alerts"]
+    assert (out["llm_calls"], out["tokens_in"], out["tokens_out"]) == (3, 300, 30)
+    assert out["explanation"] == "Route 42 mostly runs on time, but expect a detour."
+    assert out["tool_results"]["route_reliability"]["on_time_pct_7d"] == 91.2  # numbers come from the tool
+    assert out["tool_results"]["anomalies"]["anomalies"]  # not chosen, still filled for the contract
+    # the model saw each tool's result before choosing the next step
+    assert "route_reliability result: trend improving" in llm.calls[1]["messages"][-1]["content"]
+    assert "1 active alert(s), causes: CONSTRUCTION" in llm.calls[2]["messages"][-1]["content"]
+
+
+def test_finish_is_offered_only_after_route_reliability(monkeypatch):
+    _, llm = run(monkeypatch, "42", '{"action": "anomalies"}', '{"action": "route_reliability"}',
+                 '{"action": "finish", "explanation": "Fine."}')
+    assert [c["allowed"] for c in llm.calls] == [
+        ["route_reliability", "anomalies", "alerts"],
+        ["route_reliability", "alerts"],
+        ["alerts", "finish"],
+    ]
+
+
+def test_steps_are_capped(monkeypatch):
+    monkeypatch.setattr(agent, "AGENT_MAX_STEPS", 2)
+    out, llm = run(monkeypatch, "51", '{"action": "alerts"}', '{"action": "anomalies"}', '{"action": "route_reliability"}')
+    assert out["llm_calls"] == 2 and out["tools_chosen"] == ["alerts", "anomalies"]
+    assert out["tool_results"]["route_reliability"]["trend"] == "worsening"  # fetched by the guardrail
+    assert out["explanation"].startswith("Route 51 has a worsening reliability trend.")  # fallback
+
+
+def test_unusable_model_output_falls_back(monkeypatch):
+    out, _ = run(monkeypatch, "42", "not json at all")
+    assert out["llm_calls"] == 1 and out["tools_chosen"] == []
+    assert out["explanation"].startswith("Route 42 has a improving reliability trend.")
+
+
+def test_unknown_route_stops_after_the_model_asks_for_it(monkeypatch):
+    out, llm = run(monkeypatch, "999", '{"action": "route_reliability"}', '{"action": "alerts"}')
+    assert out["llm_calls"] == 1 and len(llm.calls) == 1
+    assert "error" in out["tool_results"]["route_reliability"]
+    assert out["explanation"] == "No data available for route 999."
+
+
+def test_the_prompt_lists_every_tool_and_disables_thinking(monkeypatch):
+    _, llm = run(monkeypatch, "42", '{"action": "route_reliability"}', '{"action": "finish", "explanation": "Ok."}')
+    system, user = llm.calls[0]["messages"][:2]
+    assert all(name in system["content"] for name in agent.TOOLS)
+    assert user["content"].endswith("/no_think")
 
 
 # --- shim: tools and template -------------------------------------------------------------------------
