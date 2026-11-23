@@ -232,7 +232,7 @@ Proposal: between 1 min early and 5 min late. Agencies differ — flag explicitl
 - Static files actually in the zip: agency, calendar, calendar_dates, directions, feed_info, route_patterns,
   routes, shapes, stop_times, stops, translations, trips (no frequencies, no fare files).
 
-## Draft canary criteria table (thresholds are proposals — agree as a team)
+## Canary criteria table (final, agreed Nov 23, 2026)
 
 | Metric | How measured | Threshold | Action |
 |---|---|---|---|
@@ -317,7 +317,8 @@ Every folder has a README describing its contents and owner.
 - D4 (Week 12): 15-min talk + live demo (one canary step, one rollback), IEEE report 5–8 pages, source zip.
 
 ## Open questions / assumptions
-- LLM provider (Bedrock vs OpenRouter) — decide before step 6.
+- LLM provider for v2 tool calling: **Amazon Bedrock** (decided Nov 23): same project, IAM auth, no key to
+  store, handles the load test's rate (OpenRouter's free tier allows 20 requests/min).
 - **Cost allocation tags unavailable (decision needed):** `ListCostAllocationTags` fails with "Linked account
   doesn't have access to cost allocation tags" — the project is a member of an AWS-managed organization, and
   tag activation is not among the Billing features listed for the new experience. So `version=v1/v2` tags
