@@ -7,7 +7,7 @@ is added here, it MUST be populated (or explicitly null) by BOTH versions —
 otherwise a client can tell which version served the request, which
 breaks the strangler-facade contract.
 
-Contract version: 0.1.0
+Contract version: 0.2.0
 OpenAPI title:   Transit Reliability Intelligence API
 Endpoint:        GET /routes/{route_id}/reliability
 

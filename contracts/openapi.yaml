@@ -3,7 +3,7 @@ info:
   title: Transit Reliability Intelligence API
   description: Reliability intelligence for STM bus routes. Served by v1 (microservice)
     and v2 (AI agent).
-  version: 0.1.0
+  version: 0.2.0
 paths:
   /routes/{route_id}/reliability:
     get:

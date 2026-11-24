@@ -45,7 +45,7 @@ _log = logging.getLogger("api_v1")
 
 app = FastAPI(
     title="Transit Reliability Intelligence API",
-    version="0.1.0",
+    version="0.2.0",
     description=(
         "Reliability intelligence for STM bus routes. "
         "Served by v1 (microservice) and v2 (AI agent)."
