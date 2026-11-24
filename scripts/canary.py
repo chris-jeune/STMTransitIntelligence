@@ -93,7 +93,9 @@ class Measured:
     def rows(self) -> list[tuple[str, str, str, bool]]:
         """(metric, measured, threshold, passes). No v2 traffic in the window fails availability: a step
         that measured nothing has proven nothing."""
-        err = 100.0 * self.errors / self.invocations if self.invocations else None
+        # HTTP5xx is stamped when a request ends, Invocations when it starts: at the window's edges the 5xx count
+        # can exceed the invocations it belongs to, so failures are capped at the requests counted.
+        err = 100.0 * min(self.errors, self.invocations) / self.invocations if self.invocations else None
         ok = 100.0 * self.correct / self.sampled if self.sampled else None
         return [
             ("availability", "no v2 requests" if err is None else f"{err:.2f}% of {self.invocations}",
