@@ -7,7 +7,7 @@ participant "STM API" as STM
 database "S3" as S3
 participant "Local disk\n(EC2)" as LD
 participant "Spark Streaming\n(5-min trigger)" as SS
-participant "PySpark Batch\n(hourly)" as SB
+participant "PySpark Batch\n(hourly + weekly)" as SB
 database "DynamoDB" as DDB
 
 loop trip updates + vehicle positions every 30 s, i3 every 15 min
@@ -39,7 +39,10 @@ loop every hour
   SB -> S3 : read last hour of raw snapshots
   SB -> SB : dedupe to final prediction per (trip, stop)
   SB -> S3 : write curated StopObservation (Parquet, retention 63 days)
-  SB -> S3 : read curated history (window)
+end
+
+loop every week (Monday 07:00 UTC)
+  SB -> S3 : read curated history (56-day window)
   SB -> SB : aggregate on-time %, delay percentiles,\ncancellation rate, reliability score
   SB -> DDB : batch write Baselines, RouteSummary
 end

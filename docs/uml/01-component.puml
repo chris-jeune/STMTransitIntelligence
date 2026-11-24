@@ -26,7 +26,7 @@ package "Serving" #FDECEE {
 
 database "S3 Data Lake\nraw/ curated/ static/" as S3
 database "DynamoDB\nLiveState, Baselines, RouteSummary,\nAnomalies, Alerts, RequestLog" as DDB
-[LLM provider\n(Bedrock or OpenRouter)] as LLM
+[Qwen3-0.6B model\n(in the v2 Lambda image)] as LLM
 [CloudWatch\nmetrics, logs, dashboard] as CW
 
 interface "OpenAPI\n(SwaggerHub)" as API
@@ -36,7 +36,7 @@ I3 --> Poller : JSON
 GTFS --> Loader : zip
 Poller --> S3 : raw snapshots (gzip batches)
 Loader --> S3 : static Parquet
-S3 --> Stream : new snapshots
+Poller --> Stream : local copy (EC2 disk)
 S3 --> Batch : history
 Stream --> DDB : live state, anomalies, alerts
 Batch --> DDB : baselines

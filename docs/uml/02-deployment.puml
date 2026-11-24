@@ -1,11 +1,11 @@
 @startuml deployment
 !include style.iuml
-title Deployment Diagram — AWS (region TBD, e.g. ca-central-1)
+title Deployment Diagram — AWS (us-east-2)
 
 actor Client
 node "STM servers" as STM
 
-cloud "AWS account (budget + alerts, cost allocation tags)" {
+cloud "AWS project (budgets + alerts, resource tags)" {
   node "Amazon API Gateway\nREST API, stage 'prod'\ncanary setting: x% → v2" as GW <<tag: component=gateway>>
 
   node "AWS Lambda" {
@@ -17,24 +17,24 @@ cloud "AWS account (budget + alerts, cost allocation tags)" {
     artifact "poller container" as P
     artifact "spark-streaming container\n(5-min trigger)" as SS
     folder "local disk /opt/stm\nraw copy + checkpoint" as LD
-    artifact "spark-batch container\n(cron, hourly)" as SB
+    artifact "batch-schedule container\n(curate hourly, aggregate weekly)" as SB
     artifact "CloudWatch agent" as CWA
   }
 
   database "Amazon S3\nlifecycle: raw 2 d, curated 63 d" as S3
   database "Amazon DynamoDB\n(on-demand)" as DDB
   node "Amazon CloudWatch\ndashboard + alarms" as CW
-  node "SSM Parameter Store\nSTM key, LLM key" as SSM
+  node "SSM Parameter Store\nSTM key" as SSM
 }
 
-node "LLM provider" as LLM
+node "ECR\nv2 image with Qwen3-0.6B" as LLM
 
 Client --> GW : HTTPS
 GW --> V1 : Lambda proxy
 GW --> V2 : Lambda proxy (canary)
 V1 --> DDB
 V2 --> DDB
-V2 --> LLM : HTTPS
+V2 --> LLM : image pull
 V2 --> SSM
 P --> STM : HTTPS ~5,900 req/day\n(TU+VP 30 s, i3 15 min)
 P --> S3 : raw batches (history)

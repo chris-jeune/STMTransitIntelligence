@@ -156,12 +156,12 @@ package "S3 data lake (history)" #F8FAFC {
 
 RawSnapshot --> StopObservation : streaming / batch:\nparse + keep last prediction\nper (trip, stop)
 StaticSchedule --> StopObservation : join on trip_id,\nstop_sequence (newest version\nvalid on the service date)
-StopObservation --> Baselines : hourly aggregation
-StopObservation --> RouteSummary : hourly aggregation
+StopObservation --> Baselines : weekly aggregation
+StopObservation --> RouteSummary : weekly aggregation
 StopObservation --> Anomalies : live delay vs baseline
 RawSnapshot --> Alerts : i3, normalized
 RawSnapshot --> LiveState : latest fresh position per vehicle + delay from its trip update
-StopObservation --> SegmentDelays : hourly: delay change between adjacent stops
-RawSnapshot --> Crowding : hourly: fresh vehicle positions (<= 2 min old)
-RawSnapshot --> PredictionAccuracy : hourly: every prediction vs final prediction
+StopObservation --> SegmentDelays : weekly: delay change between adjacent stops
+RawSnapshot --> Crowding : curated hourly, aggregated weekly: fresh vehicle positions (<= 2 min old)
+RawSnapshot --> PredictionAccuracy : curated hourly, aggregated weekly: every prediction vs final prediction
 @enduml

@@ -6,7 +6,7 @@ actor Client
 participant "API Gateway\n(canary)" as GW
 participant "API v1" as V1
 participant "API v2 agent" as V2
-participant "LLM" as LLM
+participant "Qwen3-0.6B\n(in v2 Lambda)" as LLM
 participant "transit_core\ntools" as Core
 database "DynamoDB" as DDB
 participant "CloudWatch" as CW
@@ -22,8 +22,8 @@ alt (100 - x)% of traffic
   V1 --> GW : 200 ReliabilityResponse
 else x% of traffic
   GW -> V2 : forward
-  V2 -> LLM : question + tool definitions
-  loop until LLM returns final answer (max N steps)
+  V2 -> LLM : route + remaining tools (JSON-schema constrained)
+  loop until the model chooses finish (max N steps)
     LLM --> V2 : tool call (e.g. route_reliability, anomalies, live_status)
     V2 -> Core : run tool
     Core -> DDB : query
