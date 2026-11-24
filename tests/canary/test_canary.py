@@ -45,6 +45,8 @@ def test_criteria():
     erring = canary.Measured(600, 13, 900, 14, 15, 0.0004)  # 2.2% errors, 93% correct
     assert [r[0] for r in erring.rows() if not r[3]] == ["availability", "correctness"]
     idle = canary.Measured(0, 0, None, 15, 15, None)
+    broken = canary.Measured(54, 56, 12, 0, 15, 0.00001)  # rollback demo: more 5xx than invocations in the window
+    assert broken.rows()[0][1] == "100.00% of 54" and not broken.rows()[0][3]
     assert not idle.passes()
 
 
