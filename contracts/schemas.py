@@ -138,11 +138,11 @@ class ReliabilityResponse(BaseModel):
         description="ISO 8601 timestamp of when the underlying summary was computed.",
     )
     active_alerts: List[AlertSummary] = Field(
-        default_factory=list,
+        ...,
         description="Currently active service alerts affecting this route.",
     )
     recent_anomalies: List[AnomalySummary] = Field(
-        default_factory=list,
+        ...,
         description="Recent anomalies for this route, newest first.",
     )
     explanation: str = Field(
