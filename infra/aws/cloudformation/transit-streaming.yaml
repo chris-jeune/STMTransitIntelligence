@@ -16,9 +16,12 @@ Parameters:
   InstanceType:
     Type: String
     Default: m7i-flex.large
+  # Pinned to the AMI the running instance was built from (Amazon Linux 2023, Nov 19, 2026). The SSM "latest"
+  # alias re-resolves on every stack update, so a new Amazon Linux release would replace the instance and its
+  # local disk. To move to a newer AMI on purpose, pass AmiId (the instance is then replaced).
   AmiId:
-    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
-    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Type: AWS::EC2::Image::Id
+    Default: ami-013b3bd3f98d8c046
 Resources:
   StreamingRole:
     Type: AWS::IAM::Role
