@@ -192,7 +192,7 @@ Resources:
     Type: AWS::CloudWatch::Alarm
     Properties:
       AlarmName: transit-v2-error-rate
-      AlarmDescription: v2 errors (incl. timeouts) above 2% of invocations over 5 minutes; roll back to v1
+      AlarmDescription: v2 HTTP 5xx answers + Lambda errors (incl. timeouts) above 2% of invocations over 5 minutes; roll back to v1
       ComparisonOperator: GreaterThanThreshold
       Threshold: 2
       EvaluationPeriods: 1
@@ -200,8 +200,18 @@ Resources:
       AlarmActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref AWS::NoValue]
       Metrics:
         - Id: rate
-          Expression: IF(inv > 0, 100 * err / inv, 0)
+          Expression: IF(inv > 0, 100 * (err + s5xx) / inv, 0)
           Label: v2 error %
+        # 5xx the app returns (the function succeeded, so Lambda Errors misses it), from request_log's EMF line
+        - Id: s5xx
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: Transit/API
+              MetricName: HTTP5xx
+              Dimensions: [{Name: Version, Value: v2}]
+            Period: 300
+            Stat: Sum
         - Id: err
           ReturnData: false
           MetricStat:
@@ -247,7 +257,8 @@ Resources:
             "metrics":[["AWS/Lambda","Invocations","FunctionName","${V1}",{"label":"v1"}],["AWS/Lambda","Invocations","FunctionName","${V2}",{"label":"v2"}]]}},
            {"type":"metric","x":12,"y":3,"width":12,"height":6,"properties":{"title":"Error % (5xx + timeouts)","region":"${AWS::Region}","period":60,"view":"timeSeries","yAxis":{"left":{"min":0}},
             "annotations":{"horizontal":[{"label":"2% limit","value":2}]},
-            "metrics":[[{"expression":"IF(i1>0,100*e1/i1,0)","label":"v1","id":"r1"}],[{"expression":"IF(i2>0,100*e2/i2,0)","label":"v2","id":"r2"}],
+            "metrics":[[{"expression":"IF(i1>0,100*(e1+FILL(h1,0))/i1,0)","label":"v1","id":"r1"}],[{"expression":"IF(i2>0,100*(e2+FILL(h2,0))/i2,0)","label":"v2","id":"r2"}],
+             ["Transit/API","HTTP5xx","Version","v1",{"id":"h1","stat":"Sum","visible":false}],["Transit/API","HTTP5xx","Version","v2",{"id":"h2","stat":"Sum","visible":false}],
              ["AWS/Lambda","Errors","FunctionName","${V1}",{"id":"e1","stat":"Sum","visible":false}],["AWS/Lambda","Invocations","FunctionName","${V1}",{"id":"i1","stat":"Sum","visible":false}],
              ["AWS/Lambda","Errors","FunctionName","${V2}",{"id":"e2","stat":"Sum","visible":false}],["AWS/Lambda","Invocations","FunctionName","${V2}",{"id":"i2","stat":"Sum","visible":false}]]}},
            {"type":"metric","x":0,"y":9,"width":12,"height":6,"properties":{"title":"p95 latency (ms)","region":"${AWS::Region}","stat":"p95","period":60,"view":"timeSeries",

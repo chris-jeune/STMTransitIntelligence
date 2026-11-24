@@ -52,3 +52,31 @@ def test_a_failed_write_never_raises():
         def put_item(self, **_):
             raise RuntimeError("no credentials")
     assert request_log.log_request("v1", "/x", 5, 200, table=Broken()) is None
+
+
+def test_emf_line_counts_5xx_by_version():
+    import json
+    rec = json.loads(request_log.emf_line("v2", 500, now_ms=1))
+    spec = rec["_aws"]["CloudWatchMetrics"][0]
+    assert spec["Namespace"] == request_log.METRIC_NAMESPACE and spec["Dimensions"] == [["Version"]]
+    assert {m["Name"] for m in spec["Metrics"]} == {"Requests", request_log.METRIC_5XX}
+    assert (rec["Version"], rec["Requests"], rec[request_log.METRIC_5XX]) == ("v2", 1, 1)
+    assert json.loads(request_log.emf_line("v1", 404))[request_log.METRIC_5XX] == 0
+
+
+def test_fault_injection_is_counted_as_5xx_in_lambda(monkeypatch, capsys, logged):
+    """The rollback demo's 500 must reach the availability metric even though the function succeeds."""
+    import json
+    from services.api_v2_agent.v2_main import app
+    monkeypatch.setenv("FAULT_INJECT", "true")
+    monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "transit-api-v2")
+    assert TestClient(app).get("/routes/42/reliability").status_code == 500
+    lines = [json.loads(l) for l in capsys.readouterr().out.splitlines() if l.startswith('{"_aws"')]
+    assert [(r["Version"], r[request_log.METRIC_5XX]) for r in lines] == [("v2", 1)]
+
+
+def test_no_metric_line_outside_lambda(monkeypatch, capsys, logged):
+    from services.api_v1.v1_main import app
+    monkeypatch.delenv("AWS_LAMBDA_FUNCTION_NAME", raising=False)
+    TestClient(app).get("/routes/42/reliability")
+    assert '"_aws"' not in capsys.readouterr().out
