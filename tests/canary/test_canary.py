@@ -166,6 +166,23 @@ def test_smoke_accepts_404_but_not_5xx(monkeypatch):
     assert not canary.smoke(None, ["51", "999"])
 
 
+def test_smoke_waits_out_a_cold_start_but_not_an_app_error(monkeypatch):
+    replies = {canary.V1: [], canary.V2: [502, 502]}  # a new v2 image: two failed invocations, then fine
+
+    def invoke(lam, f, r, e="reliability", s=None):
+        return {"status": replies[f].pop(0) if replies[f] else 200, "body": {}}
+    monkeypatch.setattr(canary, "invoke", invoke)
+    assert canary.smoke(None, ["51"])
+    calls = []
+
+    def app_error(lam, f, r, e="reliability", s=None):
+        calls.append(f)
+        return {"status": 500 if f == canary.V2 else 200, "body": {}}
+    monkeypatch.setattr(canary, "invoke", app_error)
+    assert not canary.smoke(None, ["51"])
+    assert calls.count(canary.V2) == 6  # one call per endpoint, no retry on a 500 the app returned
+
+
 def test_the_canary_runs_without_fastapi():
     """CD's smoke step installs only boto3 and pydantic: the endpoint list must import without FastAPI."""
     import subprocess
