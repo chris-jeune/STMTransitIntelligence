@@ -38,7 +38,7 @@ Resources:
       Tags:
         - {Key: Project, Value: STMTransitIntelligence}
         - {Key: Component, Value: gateway}
-  # Only the contract's route is exposed: a catch-all {proxy+} would also reach /_whoami and /docs, which tell
+  # Only the contract's routes are exposed: a catch-all {proxy+} would also reach /_whoami and /docs, which tell
   # a client which version answered.
   RoutesResource:
     Type: AWS::ApiGateway::Resource
@@ -96,6 +96,235 @@ Resources:
             method.response.header.Access-Control-Allow-Origin: true
             method.response.header.Access-Control-Allow-Methods: true
             method.response.header.Access-Control-Allow-Headers: true
+  # The other endpoints of the contract (contracts/endpoints.py): same integration, key and CORS as above.
+  LiveResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref Api
+      ParentId: !Ref RouteIdResource
+      PathPart: live
+  LiveMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref LiveResource
+      HttpMethod: GET
+      ApiKeyRequired: true
+      RequestParameters:
+        method.request.path.route_id: true
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${!stageVariables.lambdaName}/invocations'
+  LivePreflight:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref LiveResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+        IntegrationResponses:
+          - StatusCode: '200'
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,OPTIONS'"
+              method.response.header.Access-Control-Allow-Headers: "'x-api-key,content-type'"
+      MethodResponses:
+        - StatusCode: '200'
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Origin: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Headers: true
+  StopsResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref Api
+      ParentId: !Ref RouteIdResource
+      PathPart: stops
+  StopIdResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref Api
+      ParentId: !Ref StopsResource
+      PathPart: '{stop_id}'
+  StopReliabilityResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref Api
+      ParentId: !Ref StopIdResource
+      PathPart: reliability
+  StopReliabilityMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref StopReliabilityResource
+      HttpMethod: GET
+      ApiKeyRequired: true
+      RequestParameters:
+        method.request.path.route_id: true
+        method.request.path.stop_id: true
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${!stageVariables.lambdaName}/invocations'
+  StopReliabilityPreflight:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref StopReliabilityResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+        IntegrationResponses:
+          - StatusCode: '200'
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,OPTIONS'"
+              method.response.header.Access-Control-Allow-Headers: "'x-api-key,content-type'"
+      MethodResponses:
+        - StatusCode: '200'
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Origin: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Headers: true
+  SegmentsResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref Api
+      ParentId: !Ref RouteIdResource
+      PathPart: segments
+  SegmentsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref SegmentsResource
+      HttpMethod: GET
+      ApiKeyRequired: true
+      RequestParameters:
+        method.request.path.route_id: true
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${!stageVariables.lambdaName}/invocations'
+  SegmentsPreflight:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref SegmentsResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+        IntegrationResponses:
+          - StatusCode: '200'
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,OPTIONS'"
+              method.response.header.Access-Control-Allow-Headers: "'x-api-key,content-type'"
+      MethodResponses:
+        - StatusCode: '200'
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Origin: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Headers: true
+  CrowdingResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref Api
+      ParentId: !Ref RouteIdResource
+      PathPart: crowding
+  CrowdingMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref CrowdingResource
+      HttpMethod: GET
+      ApiKeyRequired: true
+      RequestParameters:
+        method.request.path.route_id: true
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${!stageVariables.lambdaName}/invocations'
+  CrowdingPreflight:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref CrowdingResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+        IntegrationResponses:
+          - StatusCode: '200'
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,OPTIONS'"
+              method.response.header.Access-Control-Allow-Headers: "'x-api-key,content-type'"
+      MethodResponses:
+        - StatusCode: '200'
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Origin: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Headers: true
+  PredictionAccuracyResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref Api
+      ParentId: !Ref RouteIdResource
+      PathPart: prediction-accuracy
+  PredictionAccuracyMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref PredictionAccuracyResource
+      HttpMethod: GET
+      ApiKeyRequired: true
+      RequestParameters:
+        method.request.path.route_id: true
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${!stageVariables.lambdaName}/invocations'
+  PredictionAccuracyPreflight:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref Api
+      ResourceId: !Ref PredictionAccuracyResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+        IntegrationResponses:
+          - StatusCode: '200'
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,OPTIONS'"
+              method.response.header.Access-Control-Allow-Headers: "'x-api-key,content-type'"
+      MethodResponses:
+        - StatusCode: '200'
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Origin: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Headers: true
   # The gateway's own errors (403 missing key, 429 over the limit) also need CORS, or a browser hides them.
   Cors4xx:
     Type: AWS::ApiGateway::GatewayResponse
@@ -129,9 +358,9 @@ Resources:
       SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/*/*'
   # A new logical id makes CloudFormation create a fresh deployment, so method changes reach the stage
   # (a Deployment resource is never redeployed in place). Rename it again on the next method change.
-  DeploymentApiKey:
+  DeploymentEndpoints:
     Type: AWS::ApiGateway::Deployment
-    DependsOn: [ReliabilityMethod, ReliabilityPreflight, Cors4xx, Cors5xx]
+    DependsOn: [ReliabilityMethod, ReliabilityPreflight, LiveMethod, LivePreflight, StopReliabilityMethod, StopReliabilityPreflight, SegmentsMethod, SegmentsPreflight, CrowdingMethod, CrowdingPreflight, PredictionAccuracyMethod, PredictionAccuracyPreflight, Cors4xx, Cors5xx]
     Properties:
       RestApiId: !Ref Api
   Stage:
@@ -139,11 +368,11 @@ Resources:
     Properties:
       RestApiId: !Ref Api
       StageName: !Ref StageName
-      DeploymentId: !Ref DeploymentApiKey
+      DeploymentId: !Ref DeploymentEndpoints
       Variables:
         lambdaName: !Ref V1FunctionName
       CanarySetting:
-        DeploymentId: !Ref DeploymentApiKey
+        DeploymentId: !Ref DeploymentEndpoints
         PercentTraffic: !Ref CanaryPercent
         StageVariableOverrides:
           lambdaName: !Ref V2FunctionName

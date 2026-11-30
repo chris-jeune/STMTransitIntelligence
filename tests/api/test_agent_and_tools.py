@@ -7,6 +7,7 @@ import boto3
 import pytest
 from moto import mock_aws
 
+from libs import transit_core
 from libs.transit_core import config, db, templates, tools
 from services.api_v2_agent import agent
 
@@ -19,13 +20,14 @@ NO_ALERT = {"alerts": {"alerts": []}, "anomalies": {"anomalies": []}}
 # --- agent: cleaning the model's text -----------------------------------------------------------------
 
 def test_think_blocks_are_removed():
-    out = agent._clean_explanation("<think>reasoning</think>Route 42 runs well.", "42", METRICS, NO_ALERT)
+    out = agent._clean_explanation("<think>reasoning</think>Route 42 runs well.", "fallback")
     assert out == "Route 42 runs well."
 
 
 @pytest.mark.parametrize("raw", ["", "<think>never closed", "Route 42 is mostly", "</think> stray"])
 def test_unusable_output_falls_back_to_facts(raw):
-    out = agent._clean_explanation(raw, "42", METRICS, WITH_ALERT)
+    fallback = agent._fallback("reliability", "42", None, dict(WITH_ALERT, route_reliability=METRICS))
+    out = agent._clean_explanation(raw, fallback)
     assert out.startswith("Route 42 has a improving reliability trend.") and "active service alerts" in out
 
 
@@ -79,10 +81,11 @@ def test_the_model_chooses_the_tools_and_when_to_stop(monkeypatch):
 def test_finish_is_offered_only_after_route_reliability(monkeypatch):
     _, llm = run(monkeypatch, "42", '{"action": "anomalies"}', '{"action": "route_reliability"}',
                  '{"action": "finish", "explanation": "Fine."}')
+    rest = ["live_status", "crowding", "prediction_accuracy"]
     assert [c["allowed"] for c in llm.calls] == [
-        ["route_reliability", "anomalies", "alerts"],
-        ["route_reliability", "alerts"],
-        ["alerts", "finish"],
+        ["route_reliability", "anomalies", "alerts"] + rest,
+        ["route_reliability", "alerts"] + rest,
+        ["alerts"] + rest + ["finish"],
     ]
 
 
@@ -110,7 +113,8 @@ def test_unknown_route_stops_after_the_model_asks_for_it(monkeypatch):
 def test_the_prompt_lists_every_tool_and_disables_thinking(monkeypatch):
     _, llm = run(monkeypatch, "42", '{"action": "route_reliability"}', '{"action": "finish", "explanation": "Ok."}')
     system, user = llm.calls[0]["messages"][:2]
-    assert all(name in system["content"] for name in agent.TOOLS)
+    assert all(name in system["content"] for name in agent.TASKS["reliability"].offered)
+    assert "stop_reliability" not in system["content"]  # only the task's own tools are offered
     assert user["content"].endswith("/no_think")
 
 
@@ -196,7 +200,11 @@ def test_a_missing_table_degrades_to_empty(real_db, monkeypatch):
 def test_the_model_never_sees_numbers():
     import re
     for name, result in (("route_reliability", tools.route_reliability("51")), ("alerts", tools.alerts("42")),
-                         ("anomalies", tools.anomalies("42"))):
+                         ("anomalies", tools.anomalies("42")), ("live_status", tools.live_status("42")),
+                         ("live_status", tools.live_status("51")),
+                         ("stop_reliability", tools.stop_reliability("42", "52431")),
+                         ("segment_delays", tools.segment_delays("42")), ("crowding", tools.crowding("42")),
+                         ("prediction_accuracy", tools.prediction_accuracy("42"))):
         assert not re.search(r"\d", agent._summarize(name, result)), name
 
 
@@ -214,3 +222,110 @@ def test_finish_requires_an_explanation_in_the_schema():
     assert finish["properties"]["explanation"] == {"type": "string"}  # no length rules: they break llama-cpp's grammar
     assert "anyOf" not in agent._step_schema(["route_reliability", "alerts"])  # before route_reliability: tools only
     assert agent._step_schema(["finish"])["properties"]["action"] == {"const": "finish"}
+
+
+# --- the newer tables: tools, agent tasks, DynamoDB reads ---------------------------------------------
+
+def test_live_status_drops_expired_rows_and_averages_known_delays():
+    live = tools.live_status("42")
+    assert [v["vehicle_id"] for v in live["vehicles"]] == ["39108", "40231", "41777"]  # 38001 is past its ttl
+    assert (live["vehicle_count"], live["mean_delay_s"], live["updated_at"]) == (3, 150.0, "2026-10-17T12:04:30Z")
+    assert tools.live_status("51") == {"vehicles": [], "vehicle_count": 0, "mean_delay_s": None, "updated_at": None}
+
+
+def test_segments_are_weighted_over_cells_and_worst_first():
+    segs = tools.segment_delays("42")["segments"]
+    # 52418 -> 52431: (45 x 40 + 75 x 60) / 100 = 63
+    assert [(s["from_stop_id"], s["mean_delay_change_s"], s["sample_count"]) for s in segs] == [
+        ("52418", 63.0, 100), ("52402", 12.0, 50), ("52431", -8.0, 30)]
+    assert segs[0]["p90_delay_change_s"] == 156.0  # (120 x 40 + 180 x 60) / 100
+
+
+def test_route_wide_crowding_and_prediction_error_are_sample_weighted():
+    assert tools.crowding("42")["crowded_pct"] == 29.0  # (35 x 80 + 5 x 20) / 100
+    assert tools.prediction_accuracy("42")["mean_abs_error_s"] == 48.0  # (38 x 300 + 78 x 100) / 400
+    assert [h["horizon"] for h in tools.prediction_accuracy("42")["horizons"]] == ["00-05", "05-10"]
+
+
+def test_stop_cells_are_ordered_and_unknown_stops_are_errors():
+    cells = tools.stop_reliability("42", "52431")["cells"]
+    assert [(c["weekday"], c["hour"]) for c in cells] == [(0, 8), (0, 17), (5, 10)]
+    assert tools.stop_reliability("42", "1") == {"error": "No Baselines for stop_id=1 on route_id=42"}
+
+
+@pytest.mark.parametrize("endpoint", list(agent.TASKS))
+def test_every_task_requires_its_endpoint_tool_and_offers_only_known_tools(endpoint):
+    from contracts.endpoints import ENDPOINTS
+    task = agent.TASKS[endpoint]
+    assert task.required == ENDPOINTS[endpoint].required and task.required in task.offered
+    assert set(task.offered) <= set(agent.TOOLS) and set(agent.TOOLS) == set(transit_core.TOOLS)
+
+
+def test_the_model_chooses_tools_on_a_new_endpoint(monkeypatch):
+    llm = FakeLLM('{"action": "alerts"}', '{"action": "crowding"}',
+                  '{"action": "finish", "explanation": "Buses on route 42 are often full at peak times."}')
+    monkeypatch.setattr(agent, "_get_llm", lambda: llm)
+    out = agent._run_real("42", "crowding")
+    assert out["tools_chosen"] == ["alerts", "crowding"]
+    assert [c["allowed"] for c in llm.calls] == [["crowding", "live_status", "alerts"],
+                                                 ["crowding", "live_status"], ["live_status", "finish"]]
+    assert "crowded buses: occasional" in llm.calls[2]["messages"][-1]["content"]
+    assert out["tool_results"]["crowding"]["crowded_pct"] == 29.0
+    assert out["explanation"] == "Buses on route 42 are often full at peak times."
+
+
+def test_the_stop_task_passes_the_stop_and_falls_back_to_the_template(monkeypatch):
+    llm = FakeLLM('{"action": "stop_reliability"}', "garbage")
+    monkeypatch.setattr(agent, "_get_llm", lambda: llm)
+    out = agent._run_real("42", "stop", "52431")
+    assert "stop 52431" in llm.calls[0]["messages"][1]["content"]
+    assert out["explanation"] == templates.explain("stop", "42", out["tool_results"], "52431")
+    missing = agent._run_real("42", "stop", "1")
+    assert missing["explanation"] == "No data available for stop 1 on route 42."
+
+
+@pytest.fixture
+def new_tables(real_db, monkeypatch):
+    specs = {"LiveState": "vehicle_id", "Baselines": "sk", "SegmentDelays": "sk", "Crowding": "sk",
+             "PredictionAccuracy": "horizon"}
+    for name, sk in specs.items():
+        monkeypatch.setenv(f"TABLE_{name.upper()}", f"transit-{name}")
+        keys = [{"AttributeName": "route_id", "KeyType": "HASH"}, {"AttributeName": sk, "KeyType": "RANGE"}]
+        real_db.create_table(TableName=f"transit-{name}", BillingMode="PAY_PER_REQUEST", KeySchema=keys,
+                             AttributeDefinitions=[{"AttributeName": k["AttributeName"], "AttributeType": "S"} for k in keys])
+    return real_db
+
+
+def test_stop_baselines_are_read_by_sort_key_prefix(new_tables):
+    t = new_tables.Table("transit-Baselines")
+    for sk in ("52431#0#8", "52431#1#8", "524310#0#8"):  # the last one is another stop
+        stop, wd, hr = sk.split("#")
+        t.put_item(Item={"route_id": "42", "sk": sk, "stop_id": stop, "weekday": int(wd), "hour": int(hr),
+                         "on_time_pct": Decimal("80.5"), "sample_count": 40, "window": "last 56 days",
+                         "computed_at": "2026-11-30T07:30:00Z"})
+    cells = tools.stop_reliability("42", "52431")["cells"]
+    assert [(c["weekday"], c["on_time_pct"]) for c in cells] == [(0, 80.5), (1, 80.5)]
+
+
+def test_large_partitions_are_read_page_by_page(new_tables):
+    t = new_tables.Table("transit-SegmentDelays")
+    pad = "x" * 3000  # ~3 KB items: 400 of them exceed one 1 MB query page
+    with t.batch_writer() as b:
+        for i in range(400):
+            b.put_item(Item={"route_id": "42", "sk": f"0#{i:04d}#{i + 1:04d}#0#8", "direction_id": 0,
+                             "from_stop_id": f"{i:04d}", "to_stop_id": f"{i + 1:04d}", "weekday": 0, "hour": 8,
+                             "mean_delay_change_s": Decimal(i), "p90_delay_change_s": Decimal(i), "sample_count": 1,
+                             "window": "last 56 days", "computed_at": "2026-11-30T07:30:00Z", "pad": pad})
+    assert len(db.fetch_segment_delays("42")) == 400
+    assert tools.segment_delays("42")["segments"][0]["from_stop_id"] == "0399"
+
+
+def test_expired_live_rows_are_ignored(new_tables):
+    import time
+    t = new_tables.Table("transit-LiveState")
+    base = {"route_id": "42", "trip_id": "t", "current_stop_id": "1", "status": "STOPPED_AT",
+            "latitude": Decimal("45.5"), "longitude": Decimal("-73.6"), "updated_at": "2026-11-30T12:00:00Z"}
+    t.put_item(Item={**base, "vehicle_id": "fresh", "delay_s": 90, "ttl": int(time.time()) + 300})
+    t.put_item(Item={**base, "vehicle_id": "stale", "delay_s": 900, "ttl": int(time.time()) - 60})
+    live = tools.live_status("42")
+    assert [v["vehicle_id"] for v in live["vehicles"]] == ["fresh"] and live["mean_delay_s"] == 90.0

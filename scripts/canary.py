@@ -5,8 +5,9 @@ traffic back to v1 on any violation. Run the load test (loadtest/locustfile.py) 
 
   availability  v2 (HTTP 5xx answers + Lambda errors incl. timeouts) / v2 invocations  <= 2%
   latency       v2 Lambda p95 duration over the window                         <= 15 s
-  correctness   share of sampled routes where v2's answer passes the schema    >= 95%
-                and equals v1's in every field but `explanation`
+  correctness   share of sampled requests where v2's answer passes the schema  >= 95%
+                and equals v1's in every field but `explanation` (reliability on every
+                sampled route, the other endpoints on the first few)
   cost          v2 compute (duration x memory) + model cost from RequestLog    <= $0.01 per request
 
     python scripts/canary.py status
@@ -18,7 +19,8 @@ traffic back to v1 on any violation. Run the load test (loadtest/locustfile.py) 
     python scripts/canary.py smoke                  # after a deploy: both functions answer, no 5xx (CD runs this)
 
 Correctness invokes both functions directly with the same API Gateway event, so those sample calls also
-appear in the Lambda metrics. Latency is the Lambda's own duration (gateway overhead excluded). HTTP 5xx comes
+appear in the Lambda metrics. Live data is refreshed every 5 minutes, so v1 and v2 can see two snapshots a few
+seconds apart: live fields are compared only when both answers report the same snapshot time. Latency is the Lambda's own duration (gateway overhead excluded). HTTP 5xx comes
 from the Transit/API HTTP5xx metric the apps publish (libs/transit_core/request_log.py): Lambda's Errors alone
 misses a 500 the app returns, which is exactly what fault injection does.
 """
@@ -48,35 +50,47 @@ STEPS = (10, 25, 50, 100)
 LIMITS = {"error_pct": 2.0, "p95_ms": 15000.0, "correct_pct": 95.0, "cost_usd": 0.01}
 LAMBDA_GB_S_USD, LAMBDA_REQUEST_USD = 0.0000166667, 0.0000002  # x86, us-east-2
 SAMPLE_ROUTES = ("18", "24", "51", "55", "67", "80", "105", "121", "139", "141", "165", "439", "467", "69", "45")
+ENDPOINT_ROUTES = 3  # the other endpoints are compared on the first few sampled routes
+# Live fields, keyed by the snapshot time that says whether v1 and v2 read the same LiveState data.
+LIVE_FIELDS = {"live_updated_at": ("live_vehicle_count", "live_mean_delay_s", "live_updated_at"),
+               "updated_at": ("vehicle_count", "mean_delay_s", "updated_at", "vehicles")}
 
 
 # --- pure parts (tested) -------------------------------------------------------------------------------
 
-def proxy_event(route_id: str, stage: str = STAGE) -> dict[str, Any]:
-    """The REST API proxy event API Gateway sends for GET /routes/{route_id}/reliability."""
-    path = f"/routes/{route_id}/reliability"
-    resource = "/routes/{route_id}/reliability"
+def proxy_event(route_id: str, stage: str = STAGE, endpoint: str = "reliability",
+                stop_id: str | None = None) -> dict[str, Any]:
+    """The REST API proxy event API Gateway sends for a GET on one of the contract's endpoints."""
+    from contracts.endpoints import ENDPOINTS
+    resource = ENDPOINTS[endpoint].path
+    params = {"route_id": route_id} if stop_id is None else {"route_id": route_id, "stop_id": stop_id}
+    path = resource.format(**params)
     return {"resource": resource, "path": path, "httpMethod": "GET", "headers": {"accept": "application/json"},
             "multiValueHeaders": {"accept": ["application/json"]}, "queryStringParameters": None,
-            "multiValueQueryStringParameters": None, "pathParameters": {"route_id": route_id}, "stageVariables": None,
+            "multiValueQueryStringParameters": None, "pathParameters": params, "stageVariables": None,
             "requestContext": {"resourcePath": resource, "httpMethod": "GET", "path": f"/{stage}{path}",
                                "stage": stage, "requestId": str(uuid.uuid4()), "identity": {"sourceIp": "127.0.0.1"}},
             "body": None, "isBase64Encoded": False}
 
 
-def compare(v1: dict, v2: dict) -> list[str]:
+def compare(v1: dict, v2: dict, endpoint: str = "reliability") -> list[str]:
     """Why v2's (status, body) is not an acceptable answer for this request; empty if it is. Every field
-    must be equal except `explanation`, the one field the versions may word differently."""
+    must be equal except `explanation`, the one field the versions may word differently, and the live
+    fields when the two answers were built from different LiveState snapshots."""
+    from contracts.endpoints import ENDPOINTS
     problems = []
     if v1["status"] != v2["status"]:
         return [f"status {v2['status']} vs v1 {v1['status']}"]
     if v2["status"] == 200:
-        from contracts.schemas import ReliabilityResponse
         try:
-            ReliabilityResponse.model_validate(v2["body"])
+            ENDPOINTS[endpoint].model.model_validate(v2["body"])
         except Exception as e:  # pydantic.ValidationError
             problems.append(f"schema: {str(e).splitlines()[0]}")
-    a, b = ({k: v for k, v in x["body"].items() if k != "explanation"} for x in (v1, v2))
+    skip = {"explanation"}
+    for stamp, fields in LIVE_FIELDS.items():
+        if stamp in v1["body"] and stamp in v2["body"] and v1["body"][stamp] != v2["body"][stamp]:
+            skip |= set(fields)  # refreshed between the two calls: not comparable
+    a, b = ({k: v for k, v in x["body"].items() if k not in skip} for x in (v1, v2))
     problems += [f"{k}: {b.get(k)!r} vs v1 {a.get(k)!r}" for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
     return problems
 
@@ -150,8 +164,9 @@ def rollback(apigw, rest_id: str) -> None:
     set_percent(apigw, rest_id, 0)
 
 
-def invoke(lam, function: str, route_id: str) -> dict:
-    out = json.loads(lam.invoke(FunctionName=function, Payload=json.dumps(proxy_event(route_id)))["Payload"].read())
+def invoke(lam, function: str, route_id: str, endpoint: str = "reliability", stop_id: str | None = None) -> dict:
+    event = proxy_event(route_id, endpoint=endpoint, stop_id=stop_id)
+    out = json.loads(lam.invoke(FunctionName=function, Payload=json.dumps(event))["Payload"].read())
     if "statusCode" not in out:  # unhandled exception or timeout
         return {"status": 502, "body": {"error": out.get("errorMessage", "invoke failed")}}
     return {"status": out["statusCode"], "body": json.loads(out.get("body") or "{}")}
@@ -188,14 +203,26 @@ def measure(minutes: int, routes: list[str]) -> Measured:
         print(f"RequestLog not read ({e}); model cost counted as $0")
     memory = lam.get_function_configuration(FunctionName=V2)["MemorySize"]
 
-    correct = 0
-    for route in routes:
-        problems = compare(invoke(lam, V1, route), invoke(lam, V2, route))
-        correct += not problems
+    correct = sampled = 0
+    for route, endpoint, stop_id in samples(lam, routes):
+        problems = compare(invoke(lam, V1, route, endpoint, stop_id), invoke(lam, V2, route, endpoint, stop_id), endpoint)
+        correct, sampled = correct + (not problems), sampled + 1
         if problems:
-            print(f"  route {route}: " + "; ".join(problems[:3]))
-    return Measured(int(val["inv"]), int(val["err"] + val.get("s5xx", 0)), val["p95"], correct, len(routes),
+            print(f"  {endpoint} route {route}{' stop ' + stop_id if stop_id else ''}: " + "; ".join(problems[:3]))
+    return Measured(int(val["inv"]), int(val["err"] + val.get("s5xx", 0)), val["p95"], correct, sampled,
                     compute_cost(val["avg"], memory, model_cost / logged if logged else 0.0))
+
+
+def samples(lam, routes: list[str]) -> list[tuple[str, str, str | None]]:
+    """(route, endpoint, stop) requests to compare: reliability on every route, the other endpoints on the
+    first ENDPOINT_ROUTES routes, and the stop endpoint on the first stop of v1's worst segment there."""
+    out = [(r, "reliability", None) for r in routes]
+    for r in routes[:ENDPOINT_ROUTES]:
+        out += [(r, e, None) for e in ("live", "segments", "crowding", "prediction_accuracy")]
+        seg = invoke(lam, V1, r, "segments")
+        if seg["status"] == 200 and seg["body"].get("segments"):
+            out.append((r, "stop", seg["body"]["segments"][0]["from_stop_id"]))
+    return out
 
 
 def report(m: Measured) -> bool:
@@ -224,10 +251,14 @@ def promote(apigw, rest_id: str, minutes: int, routes: list[str], measure_fn=mea
 
 
 def smoke(lam, routes: list[str]) -> bool:
-    """Both versions answer every route without a server error (404 for a route without data is fine)."""
+    """Both versions answer every route, and every endpoint on the first route, without a server error
+    (404 for a route or stop without data is fine)."""
+    calls = [(r, "reliability", None) for r in routes]
+    calls += [(routes[0], e, None) for e in ("live", "segments", "crowding", "prediction_accuracy")]
+    calls.append((routes[0], "stop", "00000"))  # an unknown stop: 404, but it runs the whole stop path
     ok = True
     for function in (V1, V2):
-        statuses = [invoke(lam, function, r)["status"] for r in routes]
+        statuses = [invoke(lam, function, r, e, s)["status"] for r, e, s in calls]
         print(f"  {function}: {statuses}")
         ok &= all(s < 500 for s in statuses)
     return ok

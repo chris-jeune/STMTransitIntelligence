@@ -5,9 +5,8 @@ Contract-drift guard and OpenAPI artifact generator.
 What it does:
   1. Imports both FastAPI apps (v1 and v2).
   2. Extracts each app's OpenAPI spec via fastapi.openapi.utils.get_openapi().
-  3. Asserts that ReliabilityResponse, AlertSummary, AnomalySummary and the
-     GET /routes/{route_id}/reliability 200-response schema are byte-identical
-     between v1 and v2.
+  3. Asserts that every response schema and every endpoint's 200 response
+     (contracts/endpoints.py) are byte-identical between v1 and v2.
   4. Writes the generated spec to contracts/openapi.yaml.
 
 If the assertion fails, the script exits 1 — do NOT deploy.
@@ -33,8 +32,13 @@ from services.api_v1.v1_main import app as v1_app
 from services.api_v2_agent.v2_main import app as v2_app
 
 
+from contracts.endpoints import ENDPOINTS
+
 RELIABILITY_PATH = "/routes/{route_id}/reliability"
-SHARED_SCHEMAS = ("ReliabilityResponse", "AlertSummary", "AnomalySummary")
+PATHS = tuple(e.path for e in ENDPOINTS.values())
+SHARED_SCHEMAS = ("ReliabilityResponse", "AlertSummary", "AnomalySummary", "LiveResponse", "LiveVehicle",
+                  "StopReliabilityResponse", "StopBaseline", "SegmentDelaysResponse", "SegmentSummary",
+                  "CrowdingResponse", "CrowdingCell", "PredictionAccuracyResponse", "PredictionHorizon")
 
 
 def build_spec(app) -> dict:
@@ -83,15 +87,16 @@ def check_components(v1_spec: dict, v2_spec: dict) -> None:
 
 
 def check_path_response(v1_spec: dict, v2_spec: dict) -> None:
-    try:
-        v1_resp = v1_spec["paths"][RELIABILITY_PATH]["get"]["responses"]["200"]
-        v2_resp = v2_spec["paths"][RELIABILITY_PATH]["get"]["responses"]["200"]
-    except KeyError as e:
-        _fail(f"missing path or 200 response: {e}")
+    for path in PATHS:
+        try:
+            v1_resp = v1_spec["paths"][path]["get"]["responses"]["200"]
+            v2_resp = v2_spec["paths"][path]["get"]["responses"]["200"]
+        except KeyError as e:
+            _fail(f"missing path or 200 response: {e}")
 
-    if v1_resp != v2_resp:
-        _diff("200 response", v1_resp, v2_resp)
-    print(f"PASS: 200 response schema identical for {RELIABILITY_PATH}")
+        if v1_resp != v2_resp:
+            _diff(f"200 response of {path}", v1_resp, v2_resp)
+    print(f"PASS: 200 response schema identical for {len(PATHS)} endpoints")
 
 
 def check_operation_warnings(v1_spec: dict, v2_spec: dict) -> None:
@@ -120,10 +125,11 @@ def check_operation_warnings(v1_spec: dict, v2_spec: dict) -> None:
 def check_error_envelope(v1_spec: dict, v2_spec: dict) -> None:
     """Both versions must advertise the same error response shape."""
     for spec, label in ((v1_spec, "v1"), (v2_spec, "v2")):
-        responses = spec["paths"][RELIABILITY_PATH]["get"]["responses"]
-        for code in ("404", "500"):
-            if code not in responses:
-                _fail(f"{label} missing {code} response")
+        for path in PATHS:
+            responses = spec["paths"][path]["get"]["responses"]
+            for code in ("404", "500"):
+                if code not in responses:
+                    _fail(f"{label} {path} missing {code} response")
     print("PASS: 404 and 500 error envelopes present on both versions")
 
 

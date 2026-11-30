@@ -39,7 +39,7 @@ filled from the tools so v1 and v2 answers stay identical.
 | Max tool-calling steps per request | `AGENT_MAX_STEPS=4`; 160 output tokens per step |
 | Request timeout | Lambda timeout 29 s (API Gateway's limit); 3,008 MB memory |
 | System prompt | `AGENT_PROMPT` in `services/api_v2_agent/agent.py` (plus `/no_think` in the user prompt) |
-| Tool definitions | `TOOLS` in `agent.py`: `route_reliability`, `anomalies`, `alerts` (from `libs/transit_core/tools.py`), each with a description |
+| Tool definitions | `TOOLS` in `agent.py`: `route_reliability`, `anomalies`, `alerts`, `live_status`, `stop_reliability`, `segment_delays`, `crowding`, `prediction_accuracy` (from `libs/transit_core/tools.py`), each with a description; `TASKS` gives each endpoint its question, offered tools and required tool (from contract 0.3.0) |
 | API key | None needed (local model) |
 | Per-request usage recorded | LLM calls, input / output tokens, cost ($0: local) in DynamoDB `RequestLog` and CloudWatch logs |
 
