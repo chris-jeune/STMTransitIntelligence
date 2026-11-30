@@ -343,10 +343,14 @@ def _run_real(route_id: str, endpoint: str = "reliability", stop_id: Optional[st
     llm_calls = tokens_in = tokens_out = 0
 
     # ─── The model picks the next tool, or finishes ───────────────
-    for _ in range(AGENT_MAX_STEPS):
+    for step in range(AGENT_MAX_STEPS):
         allowed = [name for name in task.offered if name not in called]
         if task.required in called:
             allowed.append("finish")  # the response's numbers come from it
+            if step == AGENT_MAX_STEPS - 1:
+                # Last call: only finish, so the model writes the explanation. With 6 tools on offer it
+                # otherwise spent all 4 calls on tools and the template fallback answered.
+                allowed = ["finish"]
         decision, t_in, t_out = _decide(llm, messages, allowed)
         llm_calls, tokens_in, tokens_out = llm_calls + 1, tokens_in + t_in, tokens_out + t_out
 
