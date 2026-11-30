@@ -9,8 +9,6 @@ How the API is published, shared by v1 and v2 so they stay indistinguishable:
 The gateway, not the apps, checks the key: the scheme here only documents it.
 """
 
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.openapi.utils import get_openapi
 
 SERVER_URL = "https://ltrmgs83c4.execute-api.us-east-2.amazonaws.com/prod"
 API_KEY_HEADER = "x-api-key"
@@ -30,6 +28,9 @@ def extend(spec: dict) -> dict:
 
 def install(app) -> None:
     """Serve the extended OpenAPI document and allow cross-origin GETs (identical for v1 and v2)."""
+    from fastapi.middleware.cors import CORSMiddleware  # here, so the patterns import without FastAPI
+    from fastapi.openapi.utils import get_openapi
+
     def openapi() -> dict:
         if app.openapi_schema is None:
             app.openapi_schema = extend(get_openapi(

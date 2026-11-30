@@ -89,6 +89,14 @@ def test_finish_is_offered_only_after_route_reliability(monkeypatch):
     ]
 
 
+def test_the_last_call_can_only_finish_once_the_required_tool_ran(monkeypatch):
+    out, llm = run(monkeypatch, "42", '{"action": "live_status"}', '{"action": "crowding"}',
+                   '{"action": "route_reliability"}',
+                   '{"action": "finish", "explanation": "Route 42 runs well, but buses get full at peak."}')
+    assert llm.calls[-1]["allowed"] == ["finish"] and out["llm_calls"] == 4
+    assert out["explanation"] == "Route 42 runs well, but buses get full at peak."
+
+
 def test_steps_are_capped(monkeypatch):
     monkeypatch.setattr(agent, "AGENT_MAX_STEPS", 2)
     out, llm = run(monkeypatch, "51", '{"action": "alerts"}', '{"action": "anomalies"}', '{"action": "route_reliability"}')
