@@ -258,10 +258,24 @@ def smoke(lam, routes: list[str]) -> bool:
     calls.append((routes[0], "stop", "00000"))  # an unknown stop: 404, but it runs the whole stop path
     ok = True
     for function in (V1, V2):
-        statuses = [invoke(lam, function, r, e, s)["status"] for r, e, s in calls]
+        statuses = [_invoke_after_cold_start(lam, function, r, e, s) for r, e, s in calls]
         print(f"  {function}: {statuses}")
         ok &= all(s < 500 for s in statuses)
     return ok
+
+
+COLD_START_TRIES = 4  # a new v2 image needs about two invocations to load the model (10 s init limit, 29 s cut)
+
+
+def _invoke_after_cold_start(lam, function: str, route_id: str, endpoint: str, stop_id: str | None) -> int:
+    """Status of one call, retried while the invocation itself fails (502: init or timeout cut). A 5xx the
+    app returns is not retried: that is a real failure."""
+    for attempt in range(1, COLD_START_TRIES + 1):
+        status = invoke(lam, function, route_id, endpoint, stop_id)["status"]
+        if status != 502 or attempt == COLD_START_TRIES:
+            return status
+        print(f"  {function} {endpoint} {route_id}: invocation failed (cold start?), retry {attempt}")
+    return status
 
 
 def set_fault(lam, on: bool) -> None:
