@@ -164,3 +164,14 @@ def test_smoke_accepts_404_but_not_5xx(monkeypatch):
                                                         "prediction_accuracy", "stop"}
     answers[(canary.V2, "51")] = 502
     assert not canary.smoke(None, ["51", "999"])
+
+
+def test_the_canary_runs_without_fastapi():
+    """CD's smoke step installs only boto3 and pydantic: the endpoint list must import without FastAPI."""
+    import subprocess
+    code = ("import sys; sys.modules['fastapi'] = None; sys.path[:0] = ['.', 'scripts']; import canary; "
+            "print(canary.proxy_event('51', endpoint='stop', stop_id='1')['path'])")
+    root = Path(__file__).resolve().parents[2]
+    out = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "/routes/51/stops/1/reliability"

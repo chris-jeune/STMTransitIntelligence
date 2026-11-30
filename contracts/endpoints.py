@@ -15,8 +15,6 @@ rest. The numbers in every response come from `results`, never from the explanat
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-from fastapi import FastAPI, HTTPException, Path, Request
-
 from .publish import ROUTE_ID_PATTERN, STOP_ID_PATTERN
 from .schemas import (
     AlertSummary,
@@ -32,7 +30,7 @@ from .schemas import (
 )
 
 Results = dict[str, dict[str, Any]]
-Answer = Callable[[str, str, Optional[str], Request], tuple[Results, str]]
+Answer = Callable[[str, str, Optional[str], Any], tuple[Results, str]]  # the last argument is the fastapi.Request
 
 
 @dataclass(frozen=True)
@@ -102,8 +100,11 @@ def build(name: str, route_id: str, results: Results, explanation: str):
     return ENDPOINTS[name].model(route_id=route_id, **result, explanation=explanation)
 
 
-def install(app: FastAPI, answer: Answer, before: Optional[Callable[[], None]] = None) -> None:
-    """Register every endpoint on `app`. `before` runs first on each request (v2's fault injection)."""
+def install(app, answer: Answer, before: Optional[Callable[[], None]] = None) -> None:
+    """Register every endpoint on the FastAPI `app`. `before` runs first on each request (v2's fault injection).
+    FastAPI is imported here, not at the top: scripts/canary.py reads ENDPOINTS without it."""
+    from fastapi import HTTPException, Path, Request
+
     errors = {404: {"model": ErrorResponse, "description": "No data for this route (or stop)."},
               500: {"model": ErrorResponse, "description": "Unexpected failure."}}
 
