@@ -3,7 +3,7 @@ info:
   title: Transit Reliability Intelligence API
   description: Reliability intelligence for STM bus routes. Served by v1 (microservice)
     and v2 (AI agent).
-  version: 0.2.0
+  version: 0.3.0
 paths:
   /routes/{route_id}/reliability:
     get:
@@ -25,7 +25,199 @@ paths:
               schema:
                 $ref: '#/components/schemas/ReliabilityResponse'
         '404':
-          description: Route not found.
+          description: No data for this route (or stop).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected failure.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /routes/{route_id}/live:
+    get:
+      summary: Get the route's buses in service now
+      operationId: get_live_routes__route_id__live_get
+      parameters:
+      - name: route_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9]{1,6}$
+          title: Route Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LiveResponse'
+        '404':
+          description: No data for this route (or stop).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected failure.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /routes/{route_id}/stops/{stop_id}/reliability:
+    get:
+      summary: Get a stop's reliability by weekday and hour
+      operationId: get_stop_reliability_routes__route_id__stops__stop_id__reliability_get
+      parameters:
+      - name: route_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9]{1,6}$
+          title: Route Id
+      - name: stop_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9]{1,10}$
+          title: Stop Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StopReliabilityResponse'
+        '404':
+          description: No data for this route (or stop).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected failure.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /routes/{route_id}/segments:
+    get:
+      summary: Get the segments where the route gains the most delay
+      operationId: get_segments_routes__route_id__segments_get
+      parameters:
+      - name: route_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9]{1,6}$
+          title: Route Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SegmentDelaysResponse'
+        '404':
+          description: No data for this route (or stop).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected failure.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /routes/{route_id}/crowding:
+    get:
+      summary: Get how crowded the route's buses are
+      operationId: get_crowding_routes__route_id__crowding_get
+      parameters:
+      - name: route_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9]{1,6}$
+          title: Route Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CrowdingResponse'
+        '404':
+          description: No data for this route (or stop).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected failure.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /routes/{route_id}/prediction-accuracy:
+    get:
+      summary: Get how accurate STM's arrival predictions are on the route
+      operationId: get_prediction_accuracy_routes__route_id__prediction_accuracy_get
+      parameters:
+      - name: route_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9]{1,6}$
+          title: Route Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PredictionAccuracyResponse'
+        '404':
+          description: No data for this route (or stop).
           content:
             application/json:
               schema:
@@ -145,6 +337,95 @@ components:
       - z_score
       title: AnomalySummary
       description: Subset of the Anomalies DynamoDB table exposed to API clients.
+    CrowdingCell:
+      properties:
+        direction_id:
+          type: integer
+          title: Direction Id
+          description: GTFS direction (0 or 1).
+        weekday:
+          type: integer
+          maximum: 6.0
+          minimum: 0.0
+          title: Weekday
+          description: Day of week, 0 = Monday.
+        hour:
+          type: integer
+          maximum: 23.0
+          minimum: 0.0
+          title: Hour
+          description: Hour, local time.
+        crowded_pct:
+          type: number
+          maximum: 100.0
+          minimum: 0.0
+          title: Crowded Pct
+          description: '% of observations at standing room only or fuller.'
+        occupancy_pct:
+          additionalProperties:
+            type: number
+          type: object
+          title: Occupancy Pct
+          description: '% of observations per GTFS-RT occupancy status.'
+        sample_count:
+          type: integer
+          minimum: 0.0
+          title: Sample Count
+          description: Vehicle observations in the cell.
+      additionalProperties: false
+      type: object
+      required:
+      - direction_id
+      - weekday
+      - hour
+      - crowded_pct
+      - occupancy_pct
+      - sample_count
+      title: CrowdingCell
+      description: Occupancy for one direction x weekday x hour (local time).
+    CrowdingResponse:
+      properties:
+        route_id:
+          type: string
+          title: Route Id
+          description: STM route identifier.
+        crowded_pct:
+          type: number
+          maximum: 100.0
+          minimum: 0.0
+          title: Crowded Pct
+          description: Route-wide crowded share, sample-weighted.
+        window:
+          type: string
+          title: Window
+          description: History covered, e.g. 'last 56 days'.
+        computed_at:
+          type: string
+          title: Computed At
+          description: ISO 8601 time of the weekly aggregate.
+        cells:
+          items:
+            $ref: '#/components/schemas/CrowdingCell'
+          type: array
+          title: Cells
+          description: Cells ordered by direction, weekday, hour.
+        explanation:
+          type: string
+          title: Explanation
+          description: 'Natural-language summary. Template-generated in v1; LLM-written
+            in v2. Wording may differ: this is the only field that is allowed to vary
+            between versions.'
+      additionalProperties: false
+      type: object
+      required:
+      - route_id
+      - crowded_pct
+      - window
+      - computed_at
+      - cells
+      - explanation
+      title: CrowdingResponse
+      description: Response body for GET /routes/{route_id}/crowding.
     ErrorResponse:
       properties:
         detail:
@@ -166,6 +447,195 @@ components:
           title: Detail
       type: object
       title: HTTPValidationError
+    LiveResponse:
+      properties:
+        route_id:
+          type: string
+          title: Route Id
+          description: STM route identifier.
+        vehicle_count:
+          type: integer
+          minimum: 0.0
+          title: Vehicle Count
+          description: Number of buses in `vehicles`.
+        mean_delay_s:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Mean Delay S
+          description: Mean delay of the buses with a prediction, seconds.
+        updated_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Updated At
+          description: ISO 8601 time of the newest position; null when empty.
+        vehicles:
+          items:
+            $ref: '#/components/schemas/LiveVehicle'
+          type: array
+          title: Vehicles
+          description: Buses in service, ordered by vehicle_id.
+        explanation:
+          type: string
+          title: Explanation
+          description: 'Natural-language summary. Template-generated in v1; LLM-written
+            in v2. Wording may differ: this is the only field that is allowed to vary
+            between versions.'
+      additionalProperties: false
+      type: object
+      required:
+      - route_id
+      - vehicle_count
+      - mean_delay_s
+      - updated_at
+      - vehicles
+      - explanation
+      title: LiveResponse
+      description: 'Response body for GET /routes/{route_id}/live. An empty list is
+        valid: no bus in service.'
+    LiveVehicle:
+      properties:
+        vehicle_id:
+          type: string
+          title: Vehicle Id
+          description: STM vehicle identifier.
+        trip_id:
+          type: string
+          title: Trip Id
+          description: GTFS trip the bus is running.
+        current_stop_id:
+          type: string
+          title: Current Stop Id
+          description: Stop the bus is at or heading to.
+        delay_s:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Delay S
+          description: Current delay in seconds; null without a trip update.
+        status:
+          type: string
+          title: Status
+          description: GTFS-RT vehicle status, e.g. IN_TRANSIT_TO or STOPPED_AT.
+        occupancy_status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Occupancy Status
+          description: GTFS-RT occupancy, e.g. MANY_SEATS_AVAILABLE.
+        latitude:
+          type: number
+          title: Latitude
+          description: WGS 84 latitude.
+        longitude:
+          type: number
+          title: Longitude
+          description: WGS 84 longitude.
+        bearing:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Bearing
+          description: Heading in degrees, if reported.
+        updated_at:
+          type: string
+          title: Updated At
+          description: ISO 8601 time the position was measured.
+      additionalProperties: false
+      type: object
+      required:
+      - vehicle_id
+      - trip_id
+      - current_stop_id
+      - delay_s
+      - status
+      - occupancy_status
+      - latitude
+      - longitude
+      - bearing
+      - updated_at
+      title: LiveVehicle
+      description: One bus in service, from the LiveState table (refreshed every 5
+        minutes by the speed layer).
+    PredictionAccuracyResponse:
+      properties:
+        route_id:
+          type: string
+          title: Route Id
+          description: STM route identifier.
+        mean_abs_error_s:
+          type: number
+          minimum: 0.0
+          title: Mean Abs Error S
+          description: Mean absolute error over all horizons, sample-weighted.
+        window:
+          type: string
+          title: Window
+          description: History covered, e.g. 'last 56 days'.
+        computed_at:
+          type: string
+          title: Computed At
+          description: ISO 8601 time of the weekly aggregate.
+        horizons:
+          items:
+            $ref: '#/components/schemas/PredictionHorizon'
+          type: array
+          title: Horizons
+          description: Horizons, nearest first.
+        explanation:
+          type: string
+          title: Explanation
+          description: 'Natural-language summary. Template-generated in v1; LLM-written
+            in v2. Wording may differ: this is the only field that is allowed to vary
+            between versions.'
+      additionalProperties: false
+      type: object
+      required:
+      - route_id
+      - mean_abs_error_s
+      - window
+      - computed_at
+      - horizons
+      - explanation
+      title: PredictionAccuracyResponse
+      description: Response body for GET /routes/{route_id}/prediction-accuracy.
+    PredictionHorizon:
+      properties:
+        horizon:
+          type: string
+          title: Horizon
+          description: Minutes ahead, e.g. '05-10'.
+        mean_abs_error_s:
+          type: number
+          minimum: 0.0
+          title: Mean Abs Error S
+          description: Mean absolute error, seconds.
+        p90_abs_error_s:
+          type: number
+          minimum: 0.0
+          title: P90 Abs Error S
+          description: 90th percentile absolute error, seconds.
+        bias_s:
+          type: number
+          title: Bias S
+          description: Mean signed error, seconds; negative = predicted too early.
+        sample_count:
+          type: integer
+          minimum: 0.0
+          title: Sample Count
+          description: Predictions measured.
+      additionalProperties: false
+      type: object
+      required:
+      - horizon
+      - mean_abs_error_s
+      - p90_abs_error_s
+      - bias_s
+      - sample_count
+      title: PredictionHorizon
+      description: How far STM's arrival predictions made this many minutes ahead
+        are from the last one.
     ReliabilityResponse:
       properties:
         route_id:
@@ -214,12 +684,49 @@ components:
           type: array
           title: Recent Anomalies
           description: Recent anomalies for this route, newest first.
+        live_vehicle_count:
+          type: integer
+          minimum: 0.0
+          title: Live Vehicle Count
+          description: Buses of the route in service now (positions under 10 minutes
+            old).
+        live_mean_delay_s:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Live Mean Delay S
+          description: Mean current delay of those buses, in seconds; null when none
+            has a prediction.
+        live_updated_at:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Live Updated At
+          description: ISO 8601 time of the newest bus position; null when no bus
+            is in service.
+        crowded_pct:
+          anyOf:
+          - type: number
+            maximum: 100.0
+            minimum: 0.0
+          - type: 'null'
+          title: Crowded Pct
+          description: '% of bus observations at standing room only or fuller (baseline
+            window); null without data.'
+        prediction_error_s:
+          anyOf:
+          - type: number
+            minimum: 0.0
+          - type: 'null'
+          title: Prediction Error S
+          description: Mean absolute error of STM's arrival predictions over all horizons,
+            seconds; null without data.
         explanation:
           type: string
           title: Explanation
-          description: Natural-language summary. Template-generated in v1; LLM-written
-            in v2. Wording may differ — this is the only field that is allowed to
-            vary between versions.
+          description: 'Natural-language summary. Template-generated in v1; LLM-written
+            in v2. Wording may differ: this is the only field that is allowed to vary
+            between versions.'
       additionalProperties: false
       type: object
       required:
@@ -231,6 +738,11 @@ components:
       - computed_at
       - active_alerts
       - recent_anomalies
+      - live_vehicle_count
+      - live_mean_delay_s
+      - live_updated_at
+      - crowded_pct
+      - prediction_error_s
       - explanation
       title: ReliabilityResponse
       description: "Response body for GET /routes/{route_id}/reliability.\n\nContract\
@@ -238,6 +750,206 @@ components:
         \ v1 and v2.\n  * Numeric fields come from DynamoDB via transit_core tools\
         \ —\n    never from LLM text.\n  * The `explanation` field is the only field\
         \ whose wording may\n    differ between versions (template in v1, LLM in v2)."
+    SegmentDelaysResponse:
+      properties:
+        route_id:
+          type: string
+          title: Route Id
+          description: STM route identifier.
+        window:
+          type: string
+          title: Window
+          description: History covered, e.g. 'last 56 days'.
+        computed_at:
+          type: string
+          title: Computed At
+          description: ISO 8601 time of the weekly aggregate.
+        segments:
+          items:
+            $ref: '#/components/schemas/SegmentSummary'
+          type: array
+          title: Segments
+          description: Up to 10 segments, most delay gained first.
+        explanation:
+          type: string
+          title: Explanation
+          description: 'Natural-language summary. Template-generated in v1; LLM-written
+            in v2. Wording may differ: this is the only field that is allowed to vary
+            between versions.'
+      additionalProperties: false
+      type: object
+      required:
+      - route_id
+      - window
+      - computed_at
+      - segments
+      - explanation
+      title: SegmentDelaysResponse
+      description: 'Response body for GET /routes/{route_id}/segments: where the route
+        loses the most time.'
+    SegmentSummary:
+      properties:
+        direction_id:
+          type: integer
+          title: Direction Id
+          description: GTFS direction (0 or 1).
+        from_stop_id:
+          type: string
+          title: From Stop Id
+          description: Stop where the segment starts.
+        to_stop_id:
+          type: string
+          title: To Stop Id
+          description: Next stop.
+        mean_delay_change_s:
+          type: number
+          title: Mean Delay Change S
+          description: 'Mean delay gained on the segment, seconds (negative: recovered).'
+        p90_delay_change_s:
+          type: number
+          title: P90 Delay Change S
+          description: Sample-weighted mean of the cells' 90th percentiles, seconds.
+        sample_count:
+          type: integer
+          minimum: 0.0
+          title: Sample Count
+          description: Bus passages measured.
+      additionalProperties: false
+      type: object
+      required:
+      - direction_id
+      - from_stop_id
+      - to_stop_id
+      - mean_delay_change_s
+      - p90_delay_change_s
+      - sample_count
+      title: SegmentSummary
+      description: Delay gained between two consecutive stops, over every weekday
+        x hour cell (sample-weighted).
+    StopBaseline:
+      properties:
+        weekday:
+          type: integer
+          maximum: 6.0
+          minimum: 0.0
+          title: Weekday
+          description: Day of week, 0 = Monday.
+        hour:
+          type: integer
+          maximum: 23.0
+          minimum: 0.0
+          title: Hour
+          description: Hour of the scheduled arrival, local time.
+        on_time_pct:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: On Time Pct
+          description: '% of visits between 1 min early and 5 min late.'
+        mean_delay_s:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Mean Delay S
+          description: Mean delay, seconds.
+        p50_delay_s:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: P50 Delay S
+          description: Median delay, seconds.
+        p90_delay_s:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: P90 Delay S
+          description: 90th percentile delay, seconds.
+        cancel_rate:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Cancel Rate
+          description: Share of visits cancelled or skipped (0-1).
+        headway_cv:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Headway Cv
+          description: Coefficient of variation of the gaps between buses.
+        bunching_pct:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Bunching Pct
+          description: '% of gaps under 25% of the scheduled gap.'
+        excess_wait_s:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Excess Wait S
+          description: Average wait beyond the scheduled one, seconds.
+        sample_count:
+          type: integer
+          minimum: 0.0
+          title: Sample Count
+          description: Stop visits in the cell.
+      additionalProperties: false
+      type: object
+      required:
+      - weekday
+      - hour
+      - on_time_pct
+      - mean_delay_s
+      - p50_delay_s
+      - p90_delay_s
+      - cancel_rate
+      - headway_cv
+      - bunching_pct
+      - excess_wait_s
+      - sample_count
+      title: StopBaseline
+      description: One weekday x hour cell of a stop's baseline (local time, 0 = Monday).
+    StopReliabilityResponse:
+      properties:
+        route_id:
+          type: string
+          title: Route Id
+          description: STM route identifier.
+        stop_id:
+          type: string
+          title: Stop Id
+          description: GTFS stop identifier.
+        window:
+          type: string
+          title: Window
+          description: History the baseline covers, e.g. 'last 56 days'.
+        computed_at:
+          type: string
+          title: Computed At
+          description: ISO 8601 time of the weekly aggregate.
+        cells:
+          items:
+            $ref: '#/components/schemas/StopBaseline'
+          type: array
+          title: Cells
+          description: Cells ordered by weekday, then hour.
+        explanation:
+          type: string
+          title: Explanation
+          description: 'Natural-language summary. Template-generated in v1; LLM-written
+            in v2. Wording may differ: this is the only field that is allowed to vary
+            between versions.'
+      additionalProperties: false
+      type: object
+      required:
+      - route_id
+      - stop_id
+      - window
+      - computed_at
+      - cells
+      - explanation
+      title: StopReliabilityResponse
+      description: Response body for GET /routes/{route_id}/stops/{stop_id}/reliability.
     ValidationError:
       properties:
         loc:

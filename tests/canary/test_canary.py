@@ -6,13 +6,51 @@ import canary  # noqa: E402
 
 GOOD = {"route_id": "51", "reliability_score": 0.82, "on_time_pct_7d": 81.5, "cancel_rate_7d": 0.01,
         "trend": "stable", "computed_at": "2026-11-23T07:00:00Z", "active_alerts": [], "recent_anomalies": [],
-        "explanation": "Route 51 is mostly on time."}
+        "live_vehicle_count": 4, "live_mean_delay_s": 75.0, "live_updated_at": "2026-11-30T15:02:10Z",
+        "crowded_pct": 12.5, "prediction_error_s": 44.0, "explanation": "Route 51 is mostly on time."}
 
 
 def test_proxy_event_is_a_rest_api_get():
     e = canary.proxy_event("51", stage="prod")
     assert e["httpMethod"] == "GET" and e["path"] == "/routes/51/reliability"
     assert e["pathParameters"] == {"route_id": "51"} and e["requestContext"]["stage"] == "prod"
+
+
+def test_proxy_event_for_the_stop_endpoint():
+    e = canary.proxy_event("51", endpoint="stop", stop_id="51022")
+    assert e["path"] == "/routes/51/stops/51022/reliability"
+    assert e["resource"] == "/routes/{route_id}/stops/{stop_id}/reliability"
+    assert e["pathParameters"] == {"route_id": "51", "stop_id": "51022"}
+
+
+def test_live_fields_are_compared_only_on_the_same_snapshot():
+    refreshed = dict(GOOD, live_vehicle_count=6, live_mean_delay_s=20.0, live_updated_at="2026-11-30T15:07:10Z")
+    assert canary.compare({"status": 200, "body": GOOD}, {"status": 200, "body": refreshed}) == []
+    same_snapshot = dict(GOOD, live_vehicle_count=6)
+    assert canary.compare({"status": 200, "body": GOOD}, {"status": 200, "body": same_snapshot}) == [
+        "live_vehicle_count: 6 vs v1 4"]
+    refreshed_but_wrong = dict(refreshed, on_time_pct_7d=10.0)  # the other numbers still have to match
+    assert canary.compare({"status": 200, "body": GOOD}, {"status": 200, "body": refreshed_but_wrong}) == [
+        "on_time_pct_7d: 10.0 vs v1 81.5"]
+
+
+def test_other_endpoints_are_checked_against_their_own_schema():
+    body = {"route_id": "51", "mean_abs_error_s": 44.0, "window": "last 56 days", "computed_at": "x",
+            "horizons": [], "explanation": "ok"}
+    assert canary.compare({"status": 200, "body": body}, {"status": 200, "body": body}, "prediction_accuracy") == []
+    bad = canary.compare({"status": 200, "body": body}, {"status": 200, "body": dict(body, mean_abs_error_s=-1)},
+                         "prediction_accuracy")
+    assert bad[0].startswith("schema:")
+
+
+def test_samples_cover_every_endpoint_on_the_first_routes(monkeypatch):
+    seg = {"status": 200, "body": {"segments": [{"from_stop_id": "51010"}]}}
+    monkeypatch.setattr(canary, "invoke", lambda lam, f, r, e="reliability", s=None: seg)
+    out = canary.samples(None, ["51", "18", "24", "55"])
+    assert [x for x in out if x[1] == "reliability"] == [(r, "reliability", None) for r in ("51", "18", "24", "55")]
+    assert {x[1] for x in out if x[0] == "51"} == {"reliability", "live", "segments", "crowding",
+                                                  "prediction_accuracy", "stop"}
+    assert ("51", "stop", "51010") in out and not [x for x in out if x[0] == "55" and x[1] != "reliability"]
 
 
 def test_same_answer_with_other_wording_is_correct():
@@ -115,7 +153,14 @@ def test_fault_switch_keeps_the_other_variables():
 
 def test_smoke_accepts_404_but_not_5xx(monkeypatch):
     answers = {(canary.V1, "51"): 200, (canary.V1, "999"): 404, (canary.V2, "51"): 200, (canary.V2, "999"): 404}
-    monkeypatch.setattr(canary, "invoke", lambda lam, f, r: {"status": answers[(f, r)], "body": {}})
+    seen = []
+
+    def invoke(lam, f, r, e="reliability", s=None):
+        seen.append((f, r, e))
+        return {"status": answers[(f, r)], "body": {}}
+    monkeypatch.setattr(canary, "invoke", invoke)
     assert canary.smoke(None, ["51", "999"])
+    assert {e for f, r, e in seen if f == canary.V2} == {"reliability", "live", "segments", "crowding",
+                                                        "prediction_accuracy", "stop"}
     answers[(canary.V2, "51")] = 502
     assert not canary.smoke(None, ["51", "999"])

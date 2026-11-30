@@ -113,3 +113,62 @@ def fetch_active_alerts(route_id: str) -> list[dict[str, Any]]:
         i for i in items
         if str(i.get("status", "active")).lower() == "active"
     ]
+
+# --- the tables the pipeline fills for the newer endpoints -------------------------------------------------
+
+def _query_all(logical: str, route_id: str, sk_prefix: Optional[str] = None) -> list[dict[str, Any]]:
+    """Every item of one route's partition (all pages), optionally only sort keys starting with sk_prefix.
+    A missing table or a failed call is logged and gives [] (the endpoint then answers 404 or empty)."""
+    from boto3.dynamodb.conditions import Key
+
+    cond = Key("route_id").eq(route_id)
+    if sk_prefix is not None:
+        cond = cond & Key("sk").begins_with(sk_prefix)
+    kw: dict[str, Any] = {"KeyConditionExpression": cond}
+    items: list[dict[str, Any]] = []
+    try:
+        table = _get_table(logical)
+        while True:
+            resp = table.query(**kw)
+            items += resp.get("Items", [])
+            if "LastEvaluatedKey" not in resp:
+                return items
+            kw["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
+    except ClientError as e:
+        _log.error("%s query failed for %s: %s", logical, route_id, e)
+        return []
+
+
+def fetch_live_state(route_id: str) -> list[dict[str, Any]]:
+    """LiveState items of a route (one per bus). Expired rows are dropped by the tool, not here."""
+    if config.MOCK_MODE:
+        return mock_data.get_live_state(route_id)
+    return _query_all("LiveState", route_id)
+
+
+def fetch_stop_baselines(route_id: str, stop_id: str) -> list[dict[str, Any]]:
+    """Baselines cells of one stop: sort key stop_id#weekday#hour, so one key-range query."""
+    if config.MOCK_MODE:
+        return mock_data.get_stop_baselines(route_id, stop_id)
+    return _query_all("Baselines", route_id, sk_prefix=f"{stop_id}#")
+
+
+def fetch_segment_delays(route_id: str) -> list[dict[str, Any]]:
+    """All SegmentDelays cells of a route (direction#from#to#weekday#hour)."""
+    if config.MOCK_MODE:
+        return mock_data.get_segment_delays(route_id)
+    return _query_all("SegmentDelays", route_id)
+
+
+def fetch_crowding(route_id: str) -> list[dict[str, Any]]:
+    """All Crowding cells of a route (direction#weekday#hour)."""
+    if config.MOCK_MODE:
+        return mock_data.get_crowding(route_id)
+    return _query_all("Crowding", route_id)
+
+
+def fetch_prediction_accuracy(route_id: str) -> list[dict[str, Any]]:
+    """PredictionAccuracy rows of a route, one per horizon."""
+    if config.MOCK_MODE:
+        return mock_data.get_prediction_accuracy(route_id)
+    return _query_all("PredictionAccuracy", route_id)

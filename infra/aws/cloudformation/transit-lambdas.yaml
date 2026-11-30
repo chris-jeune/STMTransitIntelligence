@@ -35,7 +35,7 @@ Resources:
             Principal: {Service: lambda.amazonaws.com}
             Action: sts:AssumeRole
       Policies:
-        - PolicyName: read-metrics-write-request-log
+        - PolicyName: read-tables-write-request-log
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
@@ -45,6 +45,11 @@ Resources:
                   - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}RouteSummary'
                   - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}Anomalies'
                   - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}Alerts'
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}LiveState'
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}Baselines'
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}SegmentDelays'
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}Crowding'
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}PredictionAccuracy'
               - Effect: Allow
                 Action: dynamodb:PutItem
                 Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}RequestLog'
@@ -65,7 +70,7 @@ Resources:
             Principal: {Service: lambda.amazonaws.com}
             Action: sts:AssumeRole
       Policies:
-        - PolicyName: read-metrics-write-request-log
+        - PolicyName: read-tables-write-request-log
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
@@ -75,6 +80,11 @@ Resources:
                   - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}RouteSummary'
                   - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}Anomalies'
                   - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}Alerts'
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}LiveState'
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}Baselines'
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}SegmentDelays'
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}Crowding'
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}PredictionAccuracy'
               - Effect: Allow
                 Action: dynamodb:PutItem
                 Resource: !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TablePrefix}RequestLog'
@@ -115,6 +125,11 @@ Resources:
           TABLE_ROUTESUMMARY: !Sub '${TablePrefix}RouteSummary'
           TABLE_ANOMALIES: !Sub '${TablePrefix}Anomalies'
           TABLE_ALERTS: !Sub '${TablePrefix}Alerts'
+          TABLE_LIVESTATE: !Sub '${TablePrefix}LiveState'
+          TABLE_BASELINES: !Sub '${TablePrefix}Baselines'
+          TABLE_SEGMENTDELAYS: !Sub '${TablePrefix}SegmentDelays'
+          TABLE_CROWDING: !Sub '${TablePrefix}Crowding'
+          TABLE_PREDICTIONACCURACY: !Sub '${TablePrefix}PredictionAccuracy'
           TABLE_REQUESTLOG: !Sub '${TablePrefix}RequestLog'
       Tags:
         - {Key: Project, Value: STMTransitIntelligence}
@@ -139,6 +154,11 @@ Resources:
           TABLE_ROUTESUMMARY: !Sub '${TablePrefix}RouteSummary'
           TABLE_ANOMALIES: !Sub '${TablePrefix}Anomalies'
           TABLE_ALERTS: !Sub '${TablePrefix}Alerts'
+          TABLE_LIVESTATE: !Sub '${TablePrefix}LiveState'
+          TABLE_BASELINES: !Sub '${TablePrefix}Baselines'
+          TABLE_SEGMENTDELAYS: !Sub '${TablePrefix}SegmentDelays'
+          TABLE_CROWDING: !Sub '${TablePrefix}Crowding'
+          TABLE_PREDICTIONACCURACY: !Sub '${TablePrefix}PredictionAccuracy'
           TABLE_REQUESTLOG: !Sub '${TablePrefix}RequestLog'
           AGENT_MOCK: 'false'
           AGENT_MAX_STEPS: '4'

@@ -12,7 +12,10 @@ import sys
 import time
 
 BUDGET_S = 25.0
-ROUTES = ("42", "51", "999")  # mock data: alerts + anomalies, a worsening route, an unknown route
+# (endpoint, route, stop) on mock data: alerts + anomalies on 42, a worsening route 51, an unknown route 999
+CASES = (("reliability", "42", None), ("reliability", "51", None), ("reliability", "999", None),
+         ("live", "42", None), ("stop", "42", "52431"), ("segments", "42", None), ("crowding", "42", None),
+         ("prediction_accuracy", "42", None))
 
 sys.path.insert(0, "/var/task")
 from api_v2_agent import agent  # noqa: E402
@@ -22,13 +25,14 @@ agent._get_llm()
 print(f"model load: {time.perf_counter() - t0:.1f} s")
 
 slow = []
-for route in ROUTES:
+for endpoint, route, stop in CASES:
     t = time.perf_counter()
-    out = agent.run_agent(route)
+    out = agent.run_agent(route, endpoint, stop)
     took = time.perf_counter() - t
     if took > BUDGET_S:
-        slow.append(route)
+        slow.append(f"{endpoint} {route}")
     print(json.dumps({
+        "endpoint": endpoint,
         "route": route,
         "seconds": round(took, 1),
         "tools_chosen": out.get("tools_chosen"),
@@ -39,5 +43,5 @@ for route in ROUTES:
     }))
 
 if slow:
-    print(f"over the {BUDGET_S:.0f} s budget: routes {slow}")
+    print(f"over the {BUDGET_S:.0f} s budget: {slow}")
     sys.exit(1)

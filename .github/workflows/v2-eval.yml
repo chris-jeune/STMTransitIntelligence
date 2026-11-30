@@ -8,6 +8,8 @@ on:
     branches: [main]
     paths:
       - 'services/api_v2_agent/**'
+      - 'libs/transit_core/**'
+      - 'contracts/**'
       - 'scripts/v2_eval.py'
       - '.github/workflows/v2-eval.yml'
   workflow_dispatch:

@@ -43,19 +43,35 @@ def test_integration_picks_the_function_from_the_stage_variable():
     assert method["HttpMethod"] == "GET"
 
 
-def test_only_the_contract_route_is_exposed():
-    # a catch-all would let clients reach /_whoami, which names the version that answered
+def _gateway_paths():
+    """{full path: resource id} for every gateway resource that has a GET method."""
     resources = {k: v["Properties"] for k, v in of_type(API, "AWS::ApiGateway::Resource").items()}
-    assert sorted(r["PathPart"] for r in resources.values()) == ["reliability", "routes", "{route_id}"]
-    path, node = [], resources["ReliabilityResource"]
-    while True:
-        path.insert(0, node["PathPart"])
-        parent = node["ParentId"]
-        if parent == {"Fn::GetAtt": ["Api", "RootResourceId"]}:
-            break
-        node = resources[parent["Ref"]]
-    assert "/" + "/".join(path) == "/routes/{route_id}/reliability"
-    assert sorted(of_type(API, "AWS::ApiGateway::Method")) == ["ReliabilityMethod", "ReliabilityPreflight"]
+
+    def path(rid):
+        node, parts = resources[rid], []
+        while True:
+            parts.insert(0, node["PathPart"])
+            parent = node["ParentId"]
+            if parent == {"Fn::GetAtt": ["Api", "RootResourceId"]}:
+                return "/" + "/".join(parts)
+            node = resources[parent["Ref"]]
+    methods = of_type(API, "AWS::ApiGateway::Method").values()
+    return {path(m["Properties"]["ResourceId"]["Ref"]): m["Properties"] for m in methods
+            if m["Properties"]["HttpMethod"] == "GET"}
+
+
+def test_only_the_contract_routes_are_exposed():
+    # a catch-all would let clients reach /_whoami, which names the version that answered
+    from contracts.endpoints import ENDPOINTS
+    gets = _gateway_paths()
+    assert sorted(gets) == sorted(e.path for e in ENDPOINTS.values())
+    for path, method in gets.items():
+        params = {p.strip("{}") for p in path.split("/") if p.startswith("{")}
+        assert method["RequestParameters"] == {f"method.request.path.{p}": True for p in params}, path
+        assert method["Integration"] == R["ReliabilityMethod"]["Properties"]["Integration"], path
+    preflights = [m for m in of_type(API, "AWS::ApiGateway::Method").values()
+                  if m["Properties"]["HttpMethod"] == "OPTIONS"]
+    assert len(preflights) == len(gets)
 
 
 def test_the_gateway_may_invoke_both_versions():
@@ -196,11 +212,23 @@ def test_usage_plan_limits_the_key():
 
 
 def test_a_new_deployment_carries_the_method_changes_to_the_stage():
-    deployment = R["DeploymentApiKey"]
-    assert set(deployment["DependsOn"]) >= {"ReliabilityMethod", "ReliabilityPreflight"}
+    deployment = R["DeploymentEndpoints"]
+    assert set(deployment["DependsOn"]) >= set(of_type(API, "AWS::ApiGateway::Method"))
     stage = R["Stage"]["Properties"]
-    assert stage["DeploymentId"] == stage["CanarySetting"]["DeploymentId"] == {"Ref": "DeploymentApiKey"}
-    assert "Deployment" not in R  # the old deployment would keep serving the old methods
+    assert stage["DeploymentId"] == stage["CanarySetting"]["DeploymentId"] == {"Ref": "DeploymentEndpoints"}
+    assert "Deployment" not in R and "DeploymentApiKey" not in R  # an old deployment would keep the old methods
+
+
+def test_both_functions_may_read_every_table_the_api_serves():
+    lambdas = load("transit-lambdas.yaml")["Resources"]
+    tables = {"RouteSummary", "Anomalies", "Alerts", "LiveState", "Baselines", "SegmentDelays", "Crowding",
+              "PredictionAccuracy"}
+    for v in ("V1", "V2"):
+        statement = lambdas[f"{v}Role"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"][0]
+        assert statement["Action"] == ["dynamodb:GetItem", "dynamodb:Query"]
+        assert {r["Fn::Sub"].rsplit("}", 1)[1] for r in statement["Resource"]} == tables
+        env = lambdas[f"{v}Function"]["Properties"]["Environment"]["Variables"]
+        assert {k for k in env if k.startswith("TABLE_")} == {f"TABLE_{t.upper()}" for t in tables | {"RequestLog"}}
 
 
 def test_v2_concurrency_is_capped():

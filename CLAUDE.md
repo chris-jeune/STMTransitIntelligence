@@ -196,9 +196,21 @@ in attribute `sk`; table names = `TABLE_PREFIX` env var + name. None / empty val
   tokens_out, cost_usd, created_at, ttl. (Cost per request + correctness evidence.)
 
 ### API contract
-`contracts/openapi.yaml`, designed on SwaggerHub. **Every response field exists in both v1 and v2**
-(e.g., v1 must also return `explanation`). Example endpoint: `GET /routes/{id}/reliability` →
-`ReliabilityResponse`.
+`contracts/openapi.yaml` (0.3.0), designed on SwaggerHub. **Every response field exists in both v1 and v2**
+(e.g., v1 must also return `explanation`). Endpoints are defined once in `contracts/endpoints.py`:
+
+| Endpoint | Table | Response |
+|---|---|---|
+| `GET /routes/{route_id}/reliability` | RouteSummary, Alerts, Anomalies, LiveState, Crowding, PredictionAccuracy | `ReliabilityResponse` |
+| `GET /routes/{route_id}/live` | LiveState | `LiveResponse` (200 with an empty list when no bus is in service) |
+| `GET /routes/{route_id}/stops/{stop_id}/reliability` | Baselines | `StopReliabilityResponse` |
+| `GET /routes/{route_id}/segments` | SegmentDelays | `SegmentDelaysResponse` (top 10, sample-weighted) |
+| `GET /routes/{route_id}/crowding` | Crowding | `CrowdingResponse` |
+| `GET /routes/{route_id}/prediction-accuracy` | PredictionAccuracy | `PredictionAccuracyResponse` |
+
+RequestLog is not served: each item names the version that answered. In v2 each endpoint is an agent task
+(question, offered tools, required tool), still at most 4 model calls. The canary compares live fields only
+when v1 and v2 read the same LiveState snapshot (`live_updated_at` / `updated_at`).
 
 ### On-time definition (team decision, document it)
 Proposal: between 1 min early and 5 min late. Agencies differ — flag explicitly in report.
@@ -293,7 +305,7 @@ Every folder has a README describing its contents and owner.
   - `transit-lambdas`: `transit-api-v1` (zip, python3.12) and `transit-api-v2` (image, 3008 MB, reserved
     concurrency 20).
   - `transit-api`: REST API `ltrmgs83c4`, stage `prod`
-    (https://ltrmgs83c4.execute-api.us-east-2.amazonaws.com/prod). Only `GET /routes/{route_id}/reliability`,
+    (https://ltrmgs83c4.execute-api.us-east-2.amazonaws.com/prod). The contract's six `GET` routes (above; before 0.3.0 only reliability),
     API key required (`x-api-key`), usage plan 10 rps / burst 20 / 20,000 a day, CORS. Dashboard
     `transit-canary`, alarms v2 errors > 2% and v2 p95 > 15 s.
   - `transit-budget` (see cost notes), `transit-cd` (role `transit-cfn-deploy` + policy

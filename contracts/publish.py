@@ -4,7 +4,7 @@ How the API is published, shared by v1 and v2 so they stay indistinguishable:
   * the OpenAPI document names the public URL (API Gateway, the canary facade) and the API-key header the
     gateway requires, so SwaggerHub's "Try it out" can call the live service;
   * CORS lets a browser on another origin (SwaggerHub) read the responses;
-  * ROUTE_ID_PATTERN rejects malformed route ids before any DynamoDB call.
+  * ROUTE_ID_PATTERN and STOP_ID_PATTERN reject malformed ids before any DynamoDB call.
 
 The gateway, not the apps, checks the key: the scheme here only documents it.
 """
@@ -15,6 +15,7 @@ from fastapi.openapi.utils import get_openapi
 SERVER_URL = "https://ltrmgs83c4.execute-api.us-east-2.amazonaws.com/prod"
 API_KEY_HEADER = "x-api-key"
 ROUTE_ID_PATTERN = r"^[A-Za-z0-9]{1,6}$"  # STM route ids are short numbers (e.g. 51, 747)
+STOP_ID_PATTERN = r"^[A-Za-z0-9]{1,10}$"  # GTFS stop ids (STM: 5-digit numbers, e.g. 52431)
 
 
 def extend(spec: dict) -> dict:
