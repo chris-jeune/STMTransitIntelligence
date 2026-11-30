@@ -97,10 +97,20 @@ def test_the_last_call_can_only_finish_once_the_required_tool_ran(monkeypatch):
     assert out["explanation"] == "Route 42 runs well, but buses get full at peak."
 
 
+def test_the_last_two_calls_are_kept_for_the_required_tool_and_finish(monkeypatch):
+    # what the real model did on route 42: two optional tools first, the required one only when forced
+    out, llm = run(monkeypatch, "42", '{"action": "live_status"}', '{"action": "crowding"}',
+                   '{"action": "route_reliability"}', '{"action": "finish", "explanation": "Route 42 is fine."}')
+    assert [c["allowed"] for c in llm.calls[2:]] == [["route_reliability"], ["finish"]]
+    assert out["tools_chosen"] == ["live_status", "crowding", "route_reliability"]
+    assert out["explanation"] == "Route 42 is fine."
+
+
 def test_steps_are_capped(monkeypatch):
     monkeypatch.setattr(agent, "AGENT_MAX_STEPS", 2)
-    out, llm = run(monkeypatch, "51", '{"action": "alerts"}', '{"action": "anomalies"}', '{"action": "route_reliability"}')
-    assert out["llm_calls"] == 2 and out["tools_chosen"] == ["alerts", "anomalies"]
+    out, llm = run(monkeypatch, "51", '{"action": "alerts"}', '{"action": "anomalies"}')
+    assert llm.calls[0]["allowed"] == ["route_reliability"]  # two calls left: the required tool first
+    assert out["llm_calls"] == 1 and out["tools_chosen"] == []  # "alerts" was not allowed: stop
     assert out["tool_results"]["route_reliability"]["trend"] == "worsening"  # fetched by the guardrail
     assert out["explanation"].startswith("Route 51 has a worsening reliability trend.")  # fallback
 
