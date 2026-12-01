@@ -10,7 +10,7 @@ Parameters:
     Default: 15  # the team's limit (console budget "COEN 6313 Project", which this stack replaces)
   DailyLimitUsd:
     Type: Number
-    Default: 2
+    Default: 3
   AnomalyThresholdUsd:
     Type: Number
     Default: 3
