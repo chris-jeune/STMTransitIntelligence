@@ -35,6 +35,8 @@ Resources:
         BudgetType: COST
         TimeUnit: MONTHLY
         BudgetLimit: {Amount: !Ref MonthlyLimitUsd, Unit: USD}
+        CostTypes:
+          IncludeCredit: false
       NotificationsWithSubscribers:
         - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 50, ThresholdType: PERCENTAGE}
           Subscribers:
@@ -64,6 +66,8 @@ Resources:
         BudgetType: COST
         TimeUnit: DAILY
         BudgetLimit: {Amount: !Ref DailyLimitUsd, Unit: USD}
+        CostTypes:
+          IncludeCredit: false
       NotificationsWithSubscribers:
         - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE}
           Subscribers:
