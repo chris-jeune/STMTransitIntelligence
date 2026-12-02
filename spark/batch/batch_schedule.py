@@ -35,7 +35,10 @@ CATCH_UP_HOURS = 47
 STATIC_HOUR_UTC = 9
 AGGREGATE_WEEKDAY, AGGREGATE_HOUR_UTC = 0, 7  # Monday
 RETRY_S = 15 * 60
-TIMEOUT_S = {"static": 30 * 60, "curate": 30 * 60, "aggregate": 3 * HOUR}
+# A failed aggregate waits a day: each attempt rewrites DynamoDB tables (Nov 30: 12 retries of a run that never
+# fit in 3 h rewrote Baselines 12 times). The timeout leaves room for the full history (56 days).
+RETRY_AFTER_S = {"aggregate": 24 * HOUR}
+TIMEOUT_S = {"static": 30 * 60, "curate": 30 * 60, "aggregate": 8 * HOUR}
 SPARK = Path(__file__).resolve().parents[1]
 
 
@@ -94,15 +97,18 @@ def save_state(path: str, state: dict) -> None:
 def run_due(now: float, state: dict, state_path: str, run: Callable[[Job], int], failed_at: dict[str, float],
             **lake) -> None:
     """Run the due jobs in order. A failure stops this round (later curate hours or the aggregate would
-    read what it was meant to produce) and holds that job back for RETRY_S."""
+    read what it was meant to produce) and holds that job back for its retry delay, counted from when it
+    ended: counted from the round's start, a 3-hour job that failed was retried at once."""
     for job in due_jobs(now, state, **lake):
-        if now - failed_at.get(job.name, -RETRY_S) < RETRY_S:
+        hold = RETRY_AFTER_S.get(job.name, RETRY_S)
+        if now - failed_at.get(job.name, -hold) < hold:
             return
         log.info("running %s: %s", job.name, " ".join(job.argv[1:]))
+        started = time.monotonic()
         code = run(job)
         if code != 0:
-            log.error("%s failed (exit %s); retrying in %d min", job.name, code, RETRY_S // 60)
-            failed_at[job.name] = now
+            log.error("%s failed (exit %s); retrying in %d min", job.name, code, hold // 60)
+            failed_at[job.name] = now + int(time.monotonic() - started)  # whole seconds
             return
         failed_at.pop(job.name, None)
         state.update(job.done)
