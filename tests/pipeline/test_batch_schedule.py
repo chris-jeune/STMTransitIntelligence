@@ -95,3 +95,28 @@ def test_a_timeout_counts_as_a_failure(monkeypatch):
         raise subprocess.TimeoutExpired(cmd="x", timeout=1)
     monkeypatch.setattr(bs.subprocess, "run", slow)
     assert bs.run_process(bs.Job("curate", ["x"], {})) == -1
+
+
+def test_a_failed_aggregate_waits_a_day_counted_from_its_end(tmp_path, monkeypatch):
+    """Nov 30: the aggregate timed out after 3 h and was retried at once (the hold counted from the round's
+    start), 12 times, each attempt rewriting Baselines."""
+    path = str(tmp_path / "state.json")
+    now = ts("2026-11-30 07:10")
+    state = {"static_day": "2026-11-30", "aggregate_week": "2026-W48", "curated_through": ts("2026-11-30 06:00")}
+    clock = [1000.0]
+    monkeypatch.setattr(bs.time, "monotonic", lambda: clock[0])
+    ran = []
+
+    def run(job):  # curate succeeds; the aggregate runs into the timeout
+        ran.append(job.name)
+        if job.name != "aggregate":
+            return 0
+        clock[0] += 8 * 3600
+        return -1
+    bs.run_due(now, state, path, run, failed := {}, bucket="lake")
+    assert ran == ["aggregate"] and failed["aggregate"] == now + 8 * 3600
+    bs.run_due(now + 8 * 3600 + 15 * 60, state, path, run, failed, bucket="lake")  # 15 min after it ended
+    assert ran.count("aggregate") == 1 and "curate" in ran  # the curate hours carry on
+    bs.run_due(now + 8 * 3600 + 24 * 3600, state, path, run, failed, bucket="lake")  # a day after
+    assert ran.count("aggregate") == 2
+    assert bs.TIMEOUT_S["aggregate"] >= 8 * 3600

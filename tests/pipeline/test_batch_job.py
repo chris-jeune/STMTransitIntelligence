@@ -228,3 +228,29 @@ def test_anomaly_fallback_levels(spark, tmp_path):
 
     thin = got[("thin", 6, 3)]
     assert thin.anomaly_scope is None and thin.anomaly_p50_s is None
+
+
+def test_per_route_grouping_gives_the_same_rows_as_grouping_by_cell(spark):
+    """per_route only changes how Spark calls Python (once per route, not once per cell)."""
+    from pyspark.sql import types as T
+    rows = [("51", "a", 1, 10), ("51", "a", 1, 20), ("51", "b", 2, 5), ("18", "a", 1, 7), ("18", "c", None, 3)]
+    df = spark.createDataFrame(rows, "route_id string, stop_id string, hour int, delay long")
+    schema = T.StructType([T.StructField("route_id", T.StringType()), T.StructField("stop_id", T.StringType()),
+                           T.StructField("hour", T.IntegerType()), T.StructField("total", T.LongType()),
+                           T.StructField("n", T.LongType())])
+
+    def cell(pdf):
+        r0 = pdf.iloc[0]
+        return pd.DataFrame([{"route_id": r0.route_id, "stop_id": r0.stop_id,
+                              "hour": None if pd.isna(r0.hour) else int(r0.hour),
+                              "total": int(pdf["delay"].sum()), "n": len(pdf)}])
+    by_cell = df.groupBy("route_id", "stop_id", "hour").applyInPandas(cell, schema)
+    by_route = bj.per_route(df, ["stop_id", "hour"], cell, schema)
+    key = lambda r: (r.route_id, r.stop_id, r.hour if r.hour is not None else -1)  # noqa: E731
+    assert sorted(by_route.collect(), key=key) == sorted(by_cell.collect(), key=key)
+    assert by_route.count() == 4
+
+
+def test_small_tables_are_written_first(spark, tmp_path):
+    tables = bj.aggregate(spark, str(tmp_path), 1_800_000_000)
+    assert list(tables) == ["RouteSummary", "PredictionAccuracy", "Crowding", "SegmentDelays", "Baselines"]

@@ -310,6 +310,28 @@ def with_buckets(df: DataFrame) -> DataFrame:
 _POOL_SCHEMA = [("p50", T.DoubleType()), ("mad", T.DoubleType()), ("n", T.LongType())]
 
 
+def per_route(df: DataFrame, keys: list[str], cell_fn, schema: T.StructType) -> DataFrame:
+    """Run cell_fn on each `keys` cell, grouped by route: one Python call per route (~200), which loops over
+    its cells in pandas, instead of one per cell. Spark's per-group overhead dominated: grouped by cell, the
+    ~2 million Baselines cells of two weeks of data did not finish in 3 hours. cell_fn sees the same rows
+    either way, so the numbers are unchanged."""
+    columns = schema.fieldNames()
+
+    def fn(pdf: pd.DataFrame) -> pd.DataFrame:
+        frames = [cell_fn(g) for _, g in pdf.groupby(keys, sort=False, dropna=False)]
+        frames = [f for f in frames if len(f)]
+        if not frames:
+            return pd.DataFrame(columns=columns)
+        out = pd.concat(frames, ignore_index=True)[columns]
+        # pandas 3 concatenates strings into Arrow-backed columns, which PySpark 3.5 can't take back
+        # ("Expected Array, got ChunkedArray"): hand them over as plain Python objects
+        for c in out.columns:
+            if pd.api.types.is_string_dtype(out[c].dtype):
+                out[c] = out[c].astype(object)
+        return out
+    return df.groupBy("route_id").applyInPandas(fn, schema)
+
+
 def pooled_delays(obs: DataFrame, keys: list[str], prefix: str) -> DataFrame:
     """Median, MAD and count of the delays of each group (transit_core formulas)."""
     def fn(pdf):
@@ -320,7 +342,8 @@ def pooled_delays(obs: DataFrame, keys: list[str], prefix: str) -> DataFrame:
         return pd.DataFrame([row])
     schema = T.StructType([obs.schema[k] for k in keys] + [T.StructField(f"{prefix}_{n}", t) for n, t in _POOL_SCHEMA])
     served = obs.where((F.col("schedule_relationship") == "SCHEDULED") & F.col("delay_s").isNotNull())
-    return served.groupBy(*keys).applyInPandas(fn, schema)
+    assert keys[0] == "route_id"
+    return per_route(served, keys[1:], fn, schema)
 
 
 def attach_anomaly_reference(baselines: DataFrame, obs: DataFrame) -> DataFrame:
@@ -420,10 +443,10 @@ def aggregate(spark: SparkSession, lake: str, now: int,
         ("to_stop_id", T.StringType()), ("weekday", T.IntegerType()), ("hour", T.IntegerType()),
         ("delay_change_s", T.LongType())]])
     baselines = attach_anomaly_reference(
-        obs.groupBy("route_id", "stop_id", "weekday", "hour").applyInPandas(baseline_fn, _record_schema(Baseline)), obs)
-    deltas = obs.groupBy("trip_id", "start_date").applyInPandas(deltas_fn, delta_schema)
-    segments = deltas.groupBy("route_id", "direction_id", "from_stop_id", "to_stop_id", "weekday", "hour").applyInPandas(
-        segment_fn, _record_schema(SegmentDelay))
+        per_route(obs, ["stop_id", "weekday", "hour"], baseline_fn, _record_schema(Baseline)), obs)
+    deltas = per_route(obs, ["trip_id", "start_date"], deltas_fn, delta_schema)  # a trip runs on one route
+    segments = per_route(deltas, ["direction_id", "from_stop_id", "to_stop_id", "weekday", "hour"], segment_fn,
+                         _record_schema(SegmentDelay))
     routes = obs.where(F.col("scheduled_arrival") >= now - SUMMARY_DAYS * 86400).groupBy("route_id").applyInPandas(
         route_fn, _record_schema(RouteSummary))
 
@@ -437,8 +460,8 @@ def aggregate(spark: SparkSession, lake: str, now: int,
                                         c.crowded_pct, c.occupancy_pct, c.sample_count, WINDOW_LABEL, computed_at)],
                               Crowding, ("occupancy_pct",))
 
-    crowding = occ.groupBy("route_id", "direction_id", "weekday", "hour").applyInPandas(
-        crowding_fn, _record_schema(Crowding, ("occupancy_pct",)))
+    crowding = per_route(occ, ["direction_id", "weekday", "hour"], crowding_fn,
+                         _record_schema(Crowding, ("occupancy_pct",)))
 
     errs = read_curated(spark, lake, "prediction_errors", ERR_SCHEMA)
 
@@ -450,9 +473,10 @@ def aggregate(spark: SparkSession, lake: str, now: int,
                               PredictionAccuracy)
 
     accuracy = errs.groupBy("route_id", "horizon").applyInPandas(accuracy_fn, _record_schema(PredictionAccuracy))
-    return {"Baselines": (baselines, Baseline, ()), "SegmentDelays": (segments, SegmentDelay, ()),
-            "RouteSummary": (routes, RouteSummary, ()), "Crowding": (crowding, Crowding, ("occupancy_pct",)),
-            "PredictionAccuracy": (accuracy, PredictionAccuracy, ())}
+    # written in this order: the small tables first, so a run cut short still refreshes them
+    return {"RouteSummary": (routes, RouteSummary, ()), "PredictionAccuracy": (accuracy, PredictionAccuracy, ()),
+            "Crowding": (crowding, Crowding, ("occupancy_pct",)), "SegmentDelays": (segments, SegmentDelay, ()),
+            "Baselines": (baselines, Baseline, ())}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -486,12 +510,14 @@ def write_dynamo(df: DataFrame, table: str, cls: type, json_fields: tuple[str, .
     if dynamo is not None:
         return dynamo.put(table, to_records(df.collect(), cls, json_fields))
 
+    written = df.sparkSession.sparkContext.accumulator(0)
+
     def write_partition(rows):
         from transit_core.dynamo import Dynamo
-        Dynamo().put(table, to_records(list(rows), cls, json_fields))
+        written.add(Dynamo().put(table, to_records(list(rows), cls, json_fields)))
 
     df.foreachPartition(write_partition)
-    return df.count()
+    return written.value  # df.count() would recompute the whole aggregation a second time
 
 
 # --- CLI ----------------------------------------------------------------------------------------------
@@ -527,8 +553,10 @@ def main() -> None:
             from transit_core.dynamo import Dynamo
             driver_db = Dynamo()
         for table, (df, cls, json_fields) in aggregate(spark, args.lake, now, args.window_days).items():
+            started = datetime.now(timezone.utc)
             n = df.count() if args.dry_run else write_dynamo(df, table, cls, json_fields, dynamo=driver_db)
-            log.info("%s: %d records%s", table, n, " (dry run)" if args.dry_run else "")
+            log.info("%s: %d records%s in %.0f s", table, n, " (dry run)" if args.dry_run else "",
+                     (datetime.now(timezone.utc) - started).total_seconds())
     spark.stop()
 
 
