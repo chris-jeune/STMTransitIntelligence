@@ -10,7 +10,7 @@ Parameters:
     Default: 15  # the team's limit (console budget "COEN 6313 Project", which this stack replaces)
   DailyLimitUsd:
     Type: Number
-    Default: 2
+    Default: 3
   AnomalyThresholdUsd:
     Type: Number
     Default: 3
@@ -35,6 +35,8 @@ Resources:
         BudgetType: COST
         TimeUnit: MONTHLY
         BudgetLimit: {Amount: !Ref MonthlyLimitUsd, Unit: USD}
+        CostTypes:
+          IncludeCredit: false
       NotificationsWithSubscribers:
         - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 50, ThresholdType: PERCENTAGE}
           Subscribers:
@@ -64,6 +66,8 @@ Resources:
         BudgetType: COST
         TimeUnit: DAILY
         BudgetLimit: {Amount: !Ref DailyLimitUsd, Unit: USD}
+        CostTypes:
+          IncludeCredit: false
       NotificationsWithSubscribers:
         - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE}
           Subscribers:
