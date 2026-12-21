@@ -18,13 +18,13 @@ mangum==0.18.0
 pydantic==2.13.5
 
 # AWS SDK (>= 1.40 for aws login credentials)
-boto3>=1.44.12
+boto3>=1.44.23
 
 # v2 — LLM agent
 openai>=1.50.2
 
 # Contract tooling
-pyyaml>=6.0.4
+pyyaml>=6.0.5
 
 # Local dev / testing
 uvicorn[standard]==0.32.1
